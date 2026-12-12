@@ -180,12 +180,19 @@ static int load_config(struct app *a)
 				   "/proc/device-tree/compatible", a->boards_path,
 				   settings, 2))
 		return -1;
-	if (!a->sensor[0] &&
-	    cdn_sysfs_find_sensor(NULL, next.drivers, detected, sizeof(detected))) {
-		snprintf(a->sensor, sizeof(a->sensor), "%s", detected);
-		if (cdn_config_load_sensor(&next, a->sensor, "/proc/device-tree/compatible",
-					   a->boards_path, settings, 2))
-			return -1;
+	if (!a->sensor[0]) {
+		if (cdn_sysfs_find_sensor(NULL, next.drivers, detected, sizeof(detected))) {
+			snprintf(a->sensor, sizeof(a->sensor), "%s", detected);
+			if (cdn_config_load_sensor(&next, a->sensor, "/proc/device-tree/compatible",
+						   a->boards_path, settings, 2))
+				return -1;
+		} else if (!next.board[0] &&
+			   cdn_sysfs_has_of_prop(NULL, next.drivers, "apple,center-stage")) {
+			if (cdn_config_load_profile(&next, NULL, "of:apple,center-stage",
+						    "/proc/device-tree/compatible",
+						    a->boards_path, settings, 2))
+				return -1;
+		}
 	}
 	if (a->cli_mode && cdn_mode_parse(a->cli_mode, &next.mode)) {
 		fprintf(stderr, "camera-denoise: bad --mode %s\n", a->cli_mode);

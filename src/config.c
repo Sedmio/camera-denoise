@@ -177,6 +177,26 @@ bool cdn_v4l2_sensor(const char *v4l2_path, const char *sysfs_root,
 	return true;
 }
 
+static bool v4l2_driver_matches(const char *root, const char *dev, const char *drivers)
+{
+	char lpath[PATH_MAX], target[PATH_MAX];
+	const char *drv;
+	ssize_t ln;
+
+	if (!drivers || !*drivers)
+		return true;
+	if ((size_t)snprintf(lpath, sizeof(lpath), "%s/class/video4linux/%s/device/driver",
+			     root, dev) >= sizeof(lpath))
+		return false;
+	ln = readlink(lpath, target, sizeof(target) - 1);
+	if (ln <= 0)
+		return false;
+	target[ln] = 0;
+	drv = strrchr(target, '/');
+	drv = drv ? drv + 1 : target;
+	return cdn_driver_listed(drivers, drv);
+}
+
 bool cdn_sysfs_find_sensor(const char *sysfs_root, const char *drivers,
 			   char *sensor, size_t sensor_sz)
 {
@@ -199,24 +219,8 @@ bool cdn_sysfs_find_sensor(const char *sysfs_root, const char *drivers,
 
 		if (de->d_name[0] == '.')
 			continue;
-		if (drivers && *drivers) {
-			char lpath[PATH_MAX], target[PATH_MAX];
-			const char *drv;
-			ssize_t ln;
-
-			if ((size_t)snprintf(lpath, sizeof(lpath),
-					     "%s/class/video4linux/%s/device/driver",
-					     root, de->d_name) >= sizeof(lpath))
-				continue;
-			ln = readlink(lpath, target, sizeof(target) - 1);
-			if (ln <= 0)
-				continue;
-			target[ln] = 0;
-			drv = strrchr(target, '/');
-			drv = drv ? drv + 1 : target;
-			if (!cdn_driver_listed(drivers, drv))
-				continue;
-		}
+		if (!v4l2_driver_matches(root, de->d_name, drivers))
+			continue;
 		if (!cdn_v4l2_sensor(de->d_name, root, cand, sizeof(cand)))
 			continue;
 		if (!best_dev[0] || strcmp(de->d_name, best_dev) < 0) {
@@ -231,9 +235,47 @@ bool cdn_sysfs_find_sensor(const char *sysfs_root, const char *drivers,
 	return true;
 }
 
-int cdn_config_load_sensor(struct cdn_config *c, const char *sensor,
-			   const char *compat_path, const char *boards_path,
-			   const char *const *settings, int nsettings)
+bool cdn_sysfs_has_of_prop(const char *sysfs_root, const char *drivers,
+			   const char *prop)
+{
+	const char *root = sysfs_root && *sysfs_root ? sysfs_root : "/sys";
+	char dirpath[PATH_MAX];
+	struct dirent *de;
+	DIR *d;
+	bool found = false;
+
+	if (!prop || !*prop || prop[0] == '.' || strchr(prop, '/'))
+		return false;
+	if ((size_t)snprintf(dirpath, sizeof(dirpath), "%s/class/video4linux", root) >=
+	    sizeof(dirpath))
+		return false;
+	d = opendir(dirpath);
+	if (!d)
+		return false;
+	while ((de = readdir(d)) != NULL) {
+		char ppath[PATH_MAX];
+
+		if (de->d_name[0] == '.')
+			continue;
+		if (!v4l2_driver_matches(root, de->d_name, drivers))
+			continue;
+		if ((size_t)snprintf(ppath, sizeof(ppath),
+				     "%s/class/video4linux/%s/device/of_node/%s",
+				     root, de->d_name, prop) >= sizeof(ppath))
+			continue;
+		if (access(ppath, F_OK) == 0) {
+			found = true;
+			break;
+		}
+	}
+	closedir(d);
+	return found;
+}
+
+int cdn_config_load_profile(struct cdn_config *c, const char *sensor,
+			    const char *fallback, const char *compat_path,
+			    const char *boards_path,
+			    const char *const *settings, int nsettings)
 {
 	bool matched = false;
 
@@ -272,9 +314,18 @@ int cdn_config_load_sensor(struct cdn_config *c, const char *sensor,
 				return -1;
 			if (found) {
 				snprintf(c->board, sizeof(c->board), "%s", name);
+				matched = true;
 				break;
 			}
 		}
+	}
+	if (!matched && fallback && *fallback) {
+		bool found = false;
+
+		if (parse(c, boards_path, fallback, &found))
+			return -1;
+		if (found)
+			snprintf(c->board, sizeof(c->board), "%s", fallback);
 	}
 	for (int i = 0; i < nsettings; i++)
 		if (settings[i] && parse(c, settings[i], NULL, NULL))
@@ -289,6 +340,14 @@ int cdn_config_load_sensor(struct cdn_config *c, const char *sensor,
 	if (c->trig.exit_noise > c->trig.enter_noise)
 		c->trig.exit_noise = c->trig.enter_noise;
 	return 0;
+}
+
+int cdn_config_load_sensor(struct cdn_config *c, const char *sensor,
+			   const char *compat_path, const char *boards_path,
+			   const char *const *settings, int nsettings)
+{
+	return cdn_config_load_profile(c, sensor, NULL, compat_path, boards_path,
+				       settings, nsettings);
 }
 
 int cdn_config_load(struct cdn_config *c, const char *compat_path, const char *boards_path,

@@ -227,6 +227,76 @@ int main(int argc, char **argv)
 		CHECK(cdn_config_load_sensor(&c, sensor, compat, shipped, NULL, 0) == 0);
 		CHECK(!strcmp(c.board, "sensor:imx958-uw") && c.framing.supported);
 
+		/* Device-tree capability fallback: apple,center-stage on the ISP node
+		 * selects [of:apple,center-stage] before first detection without a
+		 * per-board section (e.g. J713, J715, J614s, J616c, J813). */
+		{
+			char v0_of[1088], v0_cs[1152], v1_of[1088], v1_cs[1152];
+			char compat_j713[512];
+			struct cdn_config sens;
+
+			snprintf(v0_of, sizeof(v0_of), "%s/of_node", v0_dev);
+			snprintf(v0_cs, sizeof(v0_cs), "%s/apple,center-stage", v0_of);
+			snprintf(v1_of, sizeof(v1_of), "%s/of_node", v1_dev);
+			snprintf(v1_cs, sizeof(v1_cs), "%s/apple,center-stage", v1_of);
+			snprintf(compat_j713, sizeof(compat_j713), "%s/compat-j713", dir);
+			f = fopen(compat_j713, "wb");
+			fwrite("apple,j713\0apple,t8132\0apple,arm-platform\0", 1, 42, f);
+			fclose(f);
+
+			/* Invalid prop names and absent property return false. */
+			CHECK(!cdn_sysfs_has_of_prop(sysfs, "apple-isp", NULL));
+			CHECK(!cdn_sysfs_has_of_prop(sysfs, "apple-isp", ""));
+			CHECK(!cdn_sysfs_has_of_prop(sysfs, "apple-isp", "../sensor"));
+			CHECK(!cdn_sysfs_has_of_prop(sysfs, "apple-isp", "apple,center-stage"));
+
+			/* Unlisted driver (uvcvideo) exposing the property is ignored. */
+			mkdir(v0_of, 0755);
+			f = fopen(v0_cs, "w"); fclose(f);
+			CHECK(!cdn_sysfs_has_of_prop(sysfs, "apple-isp", "apple,center-stage"));
+
+			/* Listed driver (apple-isp) exposing apple,center-stage matches. */
+			mkdir(v1_of, 0755);
+			f = fopen(v1_cs, "w"); fclose(f);
+			CHECK(cdn_sysfs_has_of_prop(sysfs, "apple-isp", "apple,center-stage"));
+
+			/* Without sensor or fallback, unlisted board has no board data. */
+			CHECK(cdn_config_load_sensor(&c, NULL, compat_j713, shipped, NULL, 0) == 0);
+			CHECK(c.board[0] == 0 && !c.framing.supported && c.trig.enter_gain == 0);
+
+			/* With fallback, J713 gets the Center Stage profile matching imx958-uw. */
+			CHECK(cdn_config_load_sensor(&sens, "imx958-uw", compat_j713, shipped, NULL, 0) == 0);
+			CHECK(cdn_config_load_profile(&c, NULL, "of:apple,center-stage",
+						      compat_j713, shipped, NULL, 0) == 0);
+			CHECK(!strcmp(c.board, "of:apple,center-stage"));
+			CHECK(c.trig.enter_gain == sens.trig.enter_gain &&
+			      c.trig.exit_gain == sens.trig.exit_gain &&
+			      c.trig.enter_noise == sens.trig.enter_noise &&
+			      c.trig.exit_noise == sens.trig.exit_noise);
+			CHECK(c.framing.supported &&
+			      c.framing.minimum == sens.framing.minimum &&
+			      c.framing.maximum == sens.framing.maximum &&
+			      c.framing.default_zoom == sens.framing.default_zoom);
+
+			/* User settings still override [of:apple,center-stage]. */
+			CHECK(cdn_config_load_profile(&c, NULL, "of:apple,center-stage",
+						      compat_j713, shipped, su, 1) == 0);
+			CHECK(!strcmp(c.board, "of:apple,center-stage"));
+			CHECK(c.mode == CDN_MODE_ON && c.trig.exit_gain == 2400);
+
+			/* Explicit [<compatible>] and [sensor:<name>] both beat the fallback. */
+			CHECK(cdn_config_load_profile(&c, NULL, "of:apple,center-stage",
+						      compat, shipped, NULL, 0) == 0);
+			CHECK(!strcmp(c.board, "apple,j700") && !c.framing.supported);
+			CHECK(cdn_config_load_profile(&c, "imx958-uw", "of:apple,center-stage",
+						      compat_j713, shipped, NULL, 0) == 0);
+			CHECK(!strcmp(c.board, "sensor:imx958-uw") && c.framing.supported);
+
+			remove(v0_cs); rmdir(v0_of);
+			remove(v1_cs); rmdir(v1_of);
+			remove(compat_j713);
+		}
+
 		remove(v0_sensor); remove(v1_sensor); remove(v0_drv); remove(v1_drv);
 		rmdir(v0_dev); rmdir(v1_dev);
 		snprintf(tmp, sizeof(tmp), "%s/class/video4linux/video0", sysfs); rmdir(tmp);

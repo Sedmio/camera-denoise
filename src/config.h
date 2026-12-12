@@ -37,7 +37,7 @@ struct cdn_config {
 	char prefer[64];	/* plugins "auto" tries before cpu */
 	int threads;		/* 0: backend default */
 	char drivers[128];	/* V4L2 drivers whose sources get a filter */
-	char board[64];		/* matched sensor:<name> or compatible, "" if none */
+	char board[64];		/* matched sensor:<name>, compatible, or fallback, "" if none */
 };
 
 /* true when @drv appears in the comma/space-separated @drivers list */
@@ -60,12 +60,26 @@ bool cdn_sysfs_find_sensor(const char *sysfs_root, const char *drivers,
 			   char *sensor, size_t sensor_sz);
 
 /*
+ * True when any camera under <sysfs_root>/class/video4linux bound to a driver
+ * in @drivers (or any driver if @drivers is NULL/empty) exposes the device-tree
+ * property @prop under device/of_node/.
+ */
+bool cdn_sysfs_has_of_prop(const char *sysfs_root, const char *drivers,
+			   const char *prop);
+
+/*
  * Defaults, then [sensor:<sensor>] in boards_path if @sensor is non-empty and
  * present, otherwise the [<compatible>] section of boards_path matching the
- * first device-tree compatible that has one, then each settings file in order
- * ([denoise] section; later files win). Missing files are fine.
+ * first device-tree compatible that has one, otherwise [@fallback] if
+ * non-empty and present, then each settings file in order ([denoise] section;
+ * later files win). Missing files are fine.
  * Returns 0, or -1 with a message on stderr for a malformed file.
  */
+int cdn_config_load_profile(struct cdn_config *c, const char *sensor,
+			    const char *fallback, const char *compat_path,
+			    const char *boards_path,
+			    const char *const *settings, int nsettings);
+
 int cdn_config_load_sensor(struct cdn_config *c, const char *sensor,
 			   const char *compat_path, const char *boards_path,
 			   const char *const *settings, int nsettings);
