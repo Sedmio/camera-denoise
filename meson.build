@@ -110,6 +110,11 @@ if pipewire.found()
   install_data('data/99-aurora-camera-denoise.conf', install_dir : wpdir / 'wireplumber.conf.d')
   install_data('data/aurora-camera-names.lua', install_dir : wpdir / 'scripts' / 'monitors' / 'v4l2')
   install_data('data/aurora-hide-raw-camera.lua', install_dir : wpdir / 'scripts' / 'node')
+  lua = find_program('lua', 'lua5.4', required : false)
+  if lua.found()
+    test('hide-raw-camera-lua', lua,
+      args : [files('tests/check-hide-raw-camera.lua'), files('data/aurora-hide-raw-camera.lua')])
+  endif
 endif
 
 unitdir = get_option('systemduserunitdir')
