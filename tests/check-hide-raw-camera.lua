@@ -24,6 +24,8 @@ local function make_client (props)
   end
   function c:update_permissions (tbl)
     for k, v in pairs (tbl) do
+      assert (type (v) == "string",
+        "client:update_permissions expects a string mode, got " .. type (v))
       self.perms [k] = v
     end
   end
@@ -347,7 +349,7 @@ do
   for _, fn in ipairs (pm_portal.handlers ["client-properties-changed"] or {}) do
     fn (pm_portal, gated)
   end
-  assert_eq (gated.perms [0], Perm.ALL, "gated portal client ungated on core id 0")
+  assert_eq (gated.perms [0], "rwx", "gated portal client ungated on core id 0")
 end
 
 -- ============================================================================

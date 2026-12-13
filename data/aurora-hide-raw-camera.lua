@@ -209,7 +209,7 @@ if PermissionManager ~= nil and SimpleEventHook ~= nil then
 
   portal_pm:connect ("client-properties-changed", function (_, c)
     if c:get_property ("pipewire.access.portal.gated") == "true" then
-      c:update_permissions { [0] = Perm.ALL }
+      c:update_permissions { [0] = "rwx" }
       log:info (c, string.format (
           "Ungated portal client '%s' (via property change)",
           tostring (c:get_property ("application.name"))))
