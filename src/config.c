@@ -46,22 +46,22 @@ static int set_key(struct cdn_config *c, const char *k, const char *v, bool sett
 {
 	char *end;
 	double d = strtod(v, &end);
-	bool num = end != v && *trim(end) == 0;
+	bool num = end != v && *trim(end) == 0 && isfinite(d);
 
 	/* Board data declares framing capability; a user's settings file may opt
 	 * in on other boards (their choice), with the same keys and bounds. */
 	if (!strcmp(k, "framing-supported") && (!strcmp(v,"true") || !strcmp(v,"false")))
 		c->framing.supported = !strcmp(v,"true");
-	else if (!strcmp(k,"framing-zoom-min") && num && isfinite(d)) c->framing.minimum = (float)d;
-	else if (!strcmp(k,"framing-zoom-max") && num && isfinite(d)) c->framing.maximum = (float)d;
-	else if (!strcmp(k,"framing-zoom-default") && num && isfinite(d)) c->framing.default_zoom = (float)d;
-	else if (!strcmp(k, "enter-gain") && num) c->trig.enter_gain = (unsigned)d;
-	else if (!strcmp(k, "exit-gain") && num) c->trig.exit_gain = (unsigned)d;
+	else if (!strcmp(k,"framing-zoom-min") && num) c->framing.minimum = (float)d;
+	else if (!strcmp(k,"framing-zoom-max") && num) c->framing.maximum = (float)d;
+	else if (!strcmp(k,"framing-zoom-default") && num) c->framing.default_zoom = (float)d;
+	else if (!strcmp(k, "enter-gain") && num && d >= 0 && d <= UINT_MAX) c->trig.enter_gain = (unsigned)d;
+	else if (!strcmp(k, "exit-gain") && num && d >= 0 && d <= UINT_MAX) c->trig.exit_gain = (unsigned)d;
 	else if (!strcmp(k, "enter-noise") && num) c->trig.enter_noise = (float)d;
 	else if (!strcmp(k, "exit-noise") && num) c->trig.exit_noise = (float)d;
-	else if (!strcmp(k, "fps-threshold") && num) c->trig.fps_threshold = (float)d;
-	else if (!strcmp(k, "ramp-up-frames") && num) c->trig.ramp_up_frames = (int)d;
-	else if (!strcmp(k, "ramp-down-frames") && num) c->trig.ramp_down_frames = (int)d;
+	else if (!strcmp(k, "fps-threshold") && num && d >= 0) c->trig.fps_threshold = (float)d;
+	else if (!strcmp(k, "ramp-up-frames") && num && d >= 0 && d <= INT_MAX) c->trig.ramp_up_frames = (int)d;
+	else if (!strcmp(k, "ramp-down-frames") && num && d >= 0 && d <= INT_MAX) c->trig.ramp_down_frames = (int)d;
 	else if (settings && !strcmp(k, "mode")) return cdn_mode_parse(v, &c->mode);
 	else if (settings && !strcmp(k, "temporal")) {
 		if (!strcmp(v, "on")) c->temporal = true;
@@ -80,7 +80,7 @@ static int set_key(struct cdn_config *c, const char *k, const char *v, bool sett
 	}
 	else if (settings && !strcmp(k, "backend")) snprintf(c->backend, sizeof(c->backend), "%s", v);
 	else if (settings && !strcmp(k, "prefer")) snprintf(c->prefer, sizeof(c->prefer), "%s", v);
-	else if (settings && !strcmp(k, "threads") && num) c->threads = (int)d;
+	else if (settings && !strcmp(k, "threads") && num && d >= 0 && d <= INT_MAX) c->threads = (int)d;
 	else if (settings && !strcmp(k, "drivers")) snprintf(c->drivers, sizeof(c->drivers), "%s", v);
 	else return -1;
 	return 0;
@@ -96,9 +96,21 @@ static int parse(struct cdn_config *c, const char *path, const char *section, bo
 	if (!f)
 		return errno == ENOENT ? 0 : (fprintf(stderr, "camera-denoise: %s: %s\n", path, strerror(errno)), -1);
 	while (fgets(line, sizeof(line), f)) {
+		size_t len = strlen(line);
 		char *s = trim(line), *eq;
 
 		lineno++;
+		if (len == sizeof(line) - 1 && line[len - 1] != '\n') {
+			int ch = getc(f);
+			if (ch != EOF) {
+				while (ch != EOF && ch != '\n')
+					ch = getc(f);
+				if (*s == '#' || *s == ';')
+					continue;
+				err = -2;
+				break;
+			}
+		}
 		if (!*s || *s == '#' || *s == ';')
 			continue;
 		if (*s == '[') {

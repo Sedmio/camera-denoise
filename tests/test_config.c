@@ -306,6 +306,61 @@ int main(int argc, char **argv)
 		rmdir(sysfs);
 		remove(compat_m4);
 	}
+	/* Non-finite / out-of-range numeric values and overlong lines */
+	{
+		char edge[512];
+		const char *se[] = { edge };
+		const char *bad_vals[] = {
+			"enter-gain = -1\n",
+			"enter-gain = nan\n",
+			"enter-gain = inf\n",
+			"enter-gain = 1e20\n",
+			"exit-gain = -5\n",
+			"exit-gain = nan\n",
+			"enter-noise = nan\n",
+			"exit-noise = inf\n",
+			"fps-threshold = nan\n",
+			"fps-threshold = -1\n",
+			"ramp-up-frames = -1\n",
+			"ramp-up-frames = nan\n",
+			"ramp-down-frames = 1e20\n",
+			"threads = -2\n",
+			"threads = nan\n",
+			"threads = 1e20\n",
+		};
+		snprintf(edge, sizeof(edge), "%s/edge-test.conf", dir);
+		for (size_t i = 0; i < sizeof(bad_vals) / sizeof(bad_vals[0]); i++) {
+			f = fopen(edge, "w");
+			fprintf(f, "[denoise]\n%s", bad_vals[i]);
+			fclose(f);
+			CHECK(cdn_config_load(&c, compat, boards, se, 1) != 0);
+		}
+		/* A comment longer than fgets's buffer must not split into a directive. */
+		f = fopen(edge, "w");
+		fputs("[denoise]\n# ", f);
+		for (int i = 0; i < 600; i++) fputc('x', f);
+		fputs("\nmode = off\n", f);
+		fclose(f);
+		CHECK(cdn_config_load(&c, compat, boards, se, 1) == 0);
+		CHECK(c.mode == CDN_MODE_OFF);
+
+		f = fopen(edge, "w");
+		fputs("[denoise]\n# ", f);
+		for (int i = 0; i < 520; i++) fputc('x', f);
+		fputs(" mode = off\n", f);
+		fclose(f);
+		CHECK(cdn_config_load(&c, compat, boards, se, 1) == 0);
+		CHECK(c.mode == CDN_MODE_AUTO);
+
+		/* An overlong non-comment line is rejected rather than split. */
+		f = fopen(edge, "w");
+		fputs("[denoise]\nbackend = ", f);
+		for (int i = 0; i < 520; i++) fputc('a', f);
+		fputs("\n", f);
+		fclose(f);
+		CHECK(cdn_config_load(&c, compat, boards, se, 1) != 0);
+		remove(edge);
+	}
 	remove(compat); remove(boards); remove(user); remove(bad);
 	printf(fails ? "FAIL\n" : "PASS\n");
 	return fails != 0;

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "framing.h"
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,23 +40,25 @@ void cdn_framing_params_default(struct cdn_framing_params *p)
 
 static double clampd(double v, double lo, double hi)
 {
-	return v < lo ? lo : v > hi ? hi : v;
+	return !(v > lo) ? lo : v > hi ? hi : v;
 }
 
 static double zoom_lo(const struct cdn_framer *f)
 {
-	return f->zoom_min < 1 ? 1 : f->zoom_min;
+	return isfinite(f->zoom_min) && f->zoom_min >= 1 ? f->zoom_min : 1;
 }
 
 static double zoom_hi(const struct cdn_framer *f)
 {
-	return f->zoom_max < zoom_lo(f) ? zoom_lo(f) : f->zoom_max;
+	double lo = zoom_lo(f);
+	return isfinite(f->zoom_max) && f->zoom_max >= lo ? f->zoom_max : lo;
 }
 
 /* Zoom shown when no face drives it: the manual zoom, else the default. */
 static double rest_zoom(const struct cdn_framer *f)
 {
-	double z = f->zoom_manual > 0 ? f->zoom_manual : f->zoom_default;
+	double z = (isfinite(f->zoom_manual) && f->zoom_manual > 0) ? f->zoom_manual
+		 : (isfinite(f->zoom_default) ? f->zoom_default : 1.0);
 	return clampd(z, zoom_lo(f), zoom_hi(f));
 }
 
@@ -111,6 +114,9 @@ void cdn_framer_faces(struct cdn_framer *f, const struct cdn_face *faces, unsign
 	unsigned used = 0;
 	for (unsigned i = 0; i < n; i++) {
 		const struct cdn_face *c = &faces[i];
+		if (!isfinite(c->x) || !isfinite(c->y) || !isfinite(c->w) || !isfinite(c->h) ||
+		    !isfinite(c->score))
+			continue;
 		if (!(c->score >= p->score_threshold) || !(c->w >= p->min_face) || !(c->h > 0))
 			continue;
 		double cx = c->x + c->w / 2;
@@ -131,7 +137,8 @@ void cdn_framer_faces(struct cdn_framer *f, const struct cdn_face *faces, unsign
 
 	/* Fit the people's box, in pixels, into a window of the output aspect. */
 	double bw = (x1 - x0) * f->width * p->margin, bh = (y1 - y0) * f->height * p->margin;
-	double z = f->zoom_manual > 0 ? f->zoom_manual : fmin(f->width / bw, f->height / bh);
+	double z = (isfinite(f->zoom_manual) && f->zoom_manual > 0) ? f->zoom_manual
+		 : fmin(f->width / bw, f->height / bh);
 	z = clampd(z, zoom_lo(f), zoom_hi(f));
 	double lz = log(z), tx = (x0 + x1) / 2, ty = (y0 + y1) / 2;
 
@@ -214,13 +221,14 @@ void cdn_framer_goal(const struct cdn_framer *f, struct cdn_window *w)
 int cdn_scaler_init(struct cdn_scaler *s, uint32_t width, uint32_t height)
 {
 	memset(s, 0, sizeof(*s));
-	if (width < 2 || height < 2 || ((width | height) & 1))
+	if (width < 2 || height < 2 || ((width | height) & 1) ||
+	    width > (uint32_t)INT_MAX - 2 || height > (uint32_t)INT_MAX)
 		return -1;
 	s->width = width;
 	s->height = height;
-	s->xi = malloc(sizeof(*s->xi) * width);
-	s->xf = malloc(sizeof(*s->xf) * width);
-	s->row = malloc(sizeof(*s->row) * (width + 2));
+	s->xi = malloc(sizeof(*s->xi) * (size_t)width);
+	s->xf = malloc(sizeof(*s->xf) * (size_t)width);
+	s->row = malloc(sizeof(*s->row) * ((size_t)width + 2));
 	if (!s->xi || !s->xf || !s->row) {
 		cdn_scaler_free(s);
 		return -1;
@@ -295,8 +303,10 @@ void cdn_nv12_crop_scale(struct cdn_scaler *s, const uint8_t *in, uint8_t *out,
 {
 	const int w = (int)s->width, h = (int)s->height;
 	const size_t luma = (size_t)w * h;
-	double ww = clampd(win->w, 1, w), wh = clampd(win->h, 1, h);
-	double x0 = clampd(win->x, 0, w - ww), y0 = clampd(win->y, 0, h - wh);
+	double ww = isfinite(win->w) ? clampd(win->w, 1, w) : w;
+	double wh = isfinite(win->h) ? clampd(win->h, 1, h) : h;
+	double x0 = isfinite(win->x) ? clampd(win->x, 0, w - ww) : 0;
+	double y0 = isfinite(win->y) ? clampd(win->y, 0, h - wh) : 0;
 	if (x0 == 0 && y0 == 0 && ww == w && wh == h) {
 		memcpy(out, in, luma * 3 / 2);
 		return;
