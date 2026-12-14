@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include <math.h>
 #include <string.h>
 
 #include "trigger.h"
@@ -17,7 +18,8 @@ void cdn_trigger_init(struct cdn_trigger *t, const struct cdn_trigger_cfg *cfg,
 static bool fps_ok(const struct cdn_trigger *t, float fps)
 {
 	/* a little slack: a nominal 30 fps stream measures 30.0x */
-	return t->cfg.fps_threshold <= 0 || fps <= 0 || fps <= t->cfg.fps_threshold + 0.5f;
+	return t->cfg.fps_threshold <= 0 || !isfinite(fps) || fps <= 0 ||
+	       fps <= t->cfg.fps_threshold + 0.5f;
 }
 
 float cdn_trigger_step(struct cdn_trigger *t, uint32_t gain, float noise, float fps)
@@ -38,7 +40,7 @@ float cdn_trigger_step(struct cdn_trigger *t, uint32_t gain, float noise, float 
 			else if (t->gain_on && gain < t->cfg.exit_gain)
 				t->gain_on = false;
 		}
-		if (noise >= 0 && t->cfg.enter_noise > 0) {
+		if (isfinite(noise) && noise >= 0 && t->cfg.enter_noise > 0) {
 			if (!t->noise_on && noise >= t->cfg.enter_noise)
 				t->noise_on = true;
 			else if (t->noise_on && noise < t->cfg.exit_noise)
@@ -70,6 +72,8 @@ const char *cdn_mode_name(enum cdn_mode m)
 
 int cdn_mode_parse(const char *s, enum cdn_mode *m)
 {
+	if (!s || !m)
+		return -1;
 	if (!strcmp(s, "auto"))
 		*m = CDN_MODE_AUTO;
 	else if (!strcmp(s, "on"))

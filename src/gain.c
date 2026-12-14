@@ -47,8 +47,10 @@ uint32_t cdn_gain_read(struct cdn_gain *g, uint32_t *exposure_us)
 		return 0;
 	if (exposure_us && g->have_exposure) {
 		struct v4l2_control e = { .id = V4L2_CID_EXPOSURE_ABSOLUTE };
-		if (!ioctl(g->fd, VIDIOC_G_CTRL, &e) && e.value > 0)
-			*exposure_us = (uint32_t)e.value * 100;
+		if (!ioctl(g->fd, VIDIOC_G_CTRL, &e) && e.value > 0) {
+			uint64_t us = (uint64_t)e.value * 100u;
+			*exposure_us = us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
+		}
 	}
 	return (uint32_t)c.value;
 }
@@ -97,15 +99,22 @@ static int cmp_u16(const void *a, const void *b)
 float cdn_noise_track(struct cdn_noise_tracker *t, const uint8_t *y, int stride,
 		      int width, int height)
 {
+	if (!t || !y || width < NT_STEP * NT_BX || height < NT_STEP * NT_BY ||
+	    stride < width)
+		return -1;
 	int w = width / NT_STEP, h = height / NT_STEP;
 	uint16_t meds[NT_BX * NT_BY];
 	int nm = 0;
 
+	if ((size_t)w > SIZE_MAX / (size_t)h)
+		return -1;
 	if (!t->prev || t->w != w || t->h != h) {
+		uint8_t *buf = malloc((size_t)w * (size_t)h);
+
 		free(t->prev);
-		t->prev = malloc((size_t)w * h);
-		t->w = w;
-		t->h = h;
+		t->prev = buf;
+		t->w = buf ? w : 0;
+		t->h = buf ? h : 0;
 		t->valid = false;
 		if (!t->prev)
 			return -1;

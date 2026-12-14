@@ -81,6 +81,7 @@ if host_machine.system() == 'linux' and cc.has_header('linux/videodev2.h')
   shared_module('cdn-backend-ave', 'src/ave/backend_ave.c',
     name_prefix : '', gnu_symbol_visibility : 'hidden',
     install : true, install_dir : backenddir)
+  test('ave', executable('test_ave', 'tests/test_ave.c', dependencies : m))
 endif
 
 # The Neural Engine low-light backend (accel/ane ABI 3, H16G programs from
@@ -92,6 +93,7 @@ if host_machine.system() == 'linux' and cc.compiles('_Float16 h = 1.0f; int main
     install : true, install_dir : backenddir)
   test('ane', executable('test_ane', 'tests/test_ane.c', dependencies : core_dep),
     args : [ane.full_path(), meson.current_build_dir()])
+  test('ane-process', executable('test_ane_process', 'tests/test_ane_process.c', dependencies : m))
   install_subdir('data/ane', install_dir : pkgdatadir, exclude_files : ['weights.bin'])
 endif
 

@@ -26,6 +26,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <linux/videodev2.h>
@@ -127,6 +128,13 @@ static int set_fmt(struct node *n, uint32_t type, uint32_t fourcc, int w, int h)
 	if (f.fmt.pix_mp.pixelformat != fourcc || f.fmt.pix_mp.num_planes != 1 ||
 	    f.fmt.pix_mp.width != (uint32_t)w || f.fmt.pix_mp.height != (uint32_t)h)
 		return -EINVAL;
+	if (fourcc == V4L2_PIX_FMT_NV12) {
+		uint32_t bpl = f.fmt.pix_mp.plane_fmt[0].bytesperline;
+		uint64_t need = (uint64_t)bpl * ((uint64_t)h + (uint64_t)h / 2);
+
+		if (bpl < (uint32_t)w || f.fmt.pix_mp.plane_fmt[0].sizeimage < need)
+			return -EINVAL;
+	}
 	if (type == OUTQ) {
 		n->out_bpl = f.fmt.pix_mp.plane_fmt[0].bytesperline;
 		n->out_size = f.fmt.pix_mp.plane_fmt[0].sizeimage;
@@ -148,10 +156,13 @@ static int setup_bufs(struct node *n, uint32_t type, uint32_t mem, bool export)
 		struct v4l2_plane pl = { 0 };
 		struct v4l2_buffer b = { .type = type, .memory = mem, .index = i,
 					 .m.planes = &pl, .length = 1 };
+		uint32_t need = type == OUTQ ? n->out_size : n->cap_size;
 		void *p;
 
 		if (xioctl(n->fd, VIDIOC_QUERYBUF, &b))
 			return -errno;
+		if (pl.length == 0 || pl.length < need)
+			return -EINVAL;
 		p = mmap(NULL, pl.length, PROT_READ | PROT_WRITE, MAP_SHARED, n->fd,
 			 pl.m.mem_offset);
 		if (p == MAP_FAILED)
@@ -281,10 +292,14 @@ static int setup_chain(struct ave *a)
 
 static void *ave_create(int width, int height, int threads)
 {
-	struct ave *a = calloc(1, sizeof(*a));
+	struct ave *a;
 	const uint32_t nv12 = V4L2_PIX_FMT_NV12;
 
 	(void)threads;
+	if (width <= 0 || height <= 0 || (width & 1) || (height & 1) ||
+	    width > CDN_MAX_FRAME_DIM || height > CDN_MAX_FRAME_DIM)
+		return NULL;
+	a = calloc(1, sizeof(*a));
 	if (!a)
 		return NULL;
 	a->w = width;
@@ -299,8 +314,10 @@ static void *ave_create(int width, int height, int threads)
 	if (!a->chain) {
 		/* no lossless scaler: the MCTF device takes NV12 itself */
 		free_node(&a->in);
+		init_node(&a->in);
 		free_node(&a->out);
-		close(a->mctf.fd);
+		init_node(&a->out);
+		free_node(&a->mctf);
 		init_node(&a->mctf);
 		a->mctf.fd = open_dev(MCTF_CARD, false);
 		if (a->mctf.fd < 0 ||
@@ -331,7 +348,13 @@ static void get_nv12(struct cdn_frame *out, const uint8_t *src, uint32_t bpl, in
 		     const struct cdn_frame *in, float strength)
 {
 	const uint8_t *uv = src + (size_t)bpl * (size_t)h;
-	int k = (int)(strength * 256.0f + 0.5f);
+	int k;
+
+	if (!(strength > 0.0f))
+		strength = 0.0f;
+	else if (strength > 1.0f)
+		strength = 1.0f;
+	k = (int)(strength * 256.0f + 0.5f);
 
 	for (int y = 0; y < h; y++) {
 		const uint8_t *s = src + (size_t)y * bpl, *o = in->y + (size_t)y * in->stride_y;
@@ -370,24 +393,51 @@ static int qbuf(struct node *n, uint32_t type, uint32_t i, uint32_t used, int dm
 	return xioctl(n->fd, VIDIOC_QBUF, &b) ? -errno : 0;
 }
 
+static int64_t monotonic_ms(void)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts))
+		return 0;
+	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 /* Wait for a buffer of @type; -EIO for one the driver marked broken. */
 static int dqbuf(struct node *n, uint32_t type, uint32_t *idx)
 {
-	struct pollfd p = { .fd = n->fd, .events = POLLIN | POLLOUT };
+	struct pollfd p = {
+		.fd = n->fd,
+		.events = type == CAPQ ? POLLIN : POLLOUT,
+	};
+	int64_t deadline = monotonic_ms() + TIMEOUT_MS;
 
 	for (;;) {
 		struct v4l2_plane pl = { 0 };
 		struct v4l2_buffer b = { .type = type, .m.planes = &pl, .length = 1,
 					 .memory = type == OUTQ ? n->out_mem : n->cap_mem };
+		int r;
 
 		if (!xioctl(n->fd, VIDIOC_DQBUF, &b)) {
+			if (b.index >= NBUF)
+				return -EIO;
 			*idx = b.index;
 			return b.flags & V4L2_BUF_FLAG_ERROR ? -EIO : 0;
 		}
 		if (errno != EAGAIN)
 			return -errno;
-		if (poll(&p, 1, TIMEOUT_MS) <= 0)
+		do {
+			int64_t rem = deadline - monotonic_ms();
+
+			if (rem <= 0)
+				return -ETIMEDOUT;
+			r = poll(&p, 1, (int)rem);
+		} while (r < 0 && errno == EINTR);
+		if (r < 0)
+			return -errno;
+		if (r == 0)
 			return -ETIMEDOUT;
+		if (p.revents & (POLLERR | POLLNVAL))
+			return -EIO;
 	}
 }
 
@@ -416,7 +466,9 @@ static int ave_process(void *state, const struct cdn_frame *in, struct cdn_frame
 	uint32_t i, ci, mi, bi;
 	int r;
 
-	if (in->width != a->w || in->height != a->h)
+	if (!a || !in || !out ||
+	    in->width != a->w || in->height != a->h ||
+	    out->width != a->w || out->height != a->h)
 		return -EINVAL;
 	stream(a, true);
 	i = a->next;

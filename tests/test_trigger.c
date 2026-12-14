@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
+#include "../src/gain.h"
 #include "../src/trigger.h"
 
 static int fails;
@@ -61,6 +63,39 @@ int main(void)
 	cfg.ramp_up_frames = 4;
 	cdn_trigger_init(&t, &cfg, CDN_MODE_AUTO);
 	CHECK(fabsf(cdn_trigger_step(&t, 3000, -1, 30) - 0.25f) < 1e-4f);
+
+	/* NULL pointers and non-finite metrics */
+	{
+		enum cdn_mode mode = CDN_MODE_AUTO;
+
+		CHECK(cdn_mode_parse(NULL, &mode) == -1);
+		CHECK(cdn_mode_parse("auto", NULL) == -1);
+		CHECK(cdn_mode_parse("on", &mode) == 0 && mode == CDN_MODE_ON);
+	}
+	cfg.ramp_up_frames = 0;
+	cdn_trigger_init(&t, &cfg, CDN_MODE_AUTO);
+	CHECK(cdn_trigger_step(&t, 0, INFINITY, 30) == 0);
+	CHECK(cdn_trigger_step(&t, 0, NAN, 30) == 0);
+	CHECK(cdn_trigger_step(&t, 4000, -1, NAN) == 1);
+
+	/* noise tracker input validation and basic 2-frame measurement */
+	{
+		struct cdn_noise_tracker nt = { 0 };
+		uint8_t frame_a[64 * 36], frame_b[64 * 36];
+
+		memset(frame_a, 100, sizeof(frame_a));
+		memset(frame_b, 104, sizeof(frame_b));
+		CHECK(cdn_noise_track(NULL, frame_a, 64, 64, 36) < 0);
+		CHECK(cdn_noise_track(&nt, NULL, 64, 64, 36) < 0);
+		CHECK(cdn_noise_track(&nt, frame_a, 64, -4, 36) < 0);
+		CHECK(cdn_noise_track(&nt, frame_a, 64, 60, 36) < 0);
+		CHECK(cdn_noise_track(&nt, frame_a, 64, 64, 32) < 0);
+		CHECK(cdn_noise_track(&nt, frame_a, 32, 64, 36) < 0);
+		CHECK(cdn_noise_track(&nt, frame_a, 64, 64, 36) < 0);
+		CHECK(cdn_noise_track(&nt, frame_b, 64, 64, 36) > 0);
+		cdn_noise_tracker_free(&nt);
+	}
+
 	printf(fails ? "FAIL\n" : "PASS\n");
 	return fails != 0;
 }
