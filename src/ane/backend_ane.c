@@ -100,7 +100,8 @@ static void *read_file(const char *dir, const char *name, size_t *size)
 {
 	char path[512];
 	struct stat st;
-	void *buf = NULL;
+	uint8_t *buf = NULL;
+	size_t off = 0, len;
 	int fd;
 
 	if (snprintf(path, sizeof(path), "%s/%s", dir, name) >= (int)sizeof(path))
@@ -108,14 +109,32 @@ static void *read_file(const char *dir, const char *name, size_t *size)
 	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return NULL;
-	if (!fstat(fd, &st) && st.st_size > 0 && st.st_size < (64 << 20) &&
-	    (buf = malloc((size_t)st.st_size)) &&
-	    read(fd, buf, (size_t)st.st_size) != st.st_size) {
-		free(buf);
-		buf = NULL;
+	if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+	    st.st_size >= (64 << 20))
+		goto out;
+	len = (size_t)st.st_size;
+	buf = malloc(len);
+	if (!buf)
+		goto out;
+	while (off < len) {
+		ssize_t n = read(fd, buf + off, len - off);
+
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			free(buf);
+			buf = NULL;
+			goto out;
+		}
+		if (n == 0) {
+			free(buf);
+			buf = NULL;
+			goto out;
+		}
+		off += (size_t)n;
 	}
-	if (buf)
-		*size = (size_t)st.st_size;
+	*size = len;
+out:
 	close(fd);
 	return buf;
 }
@@ -177,7 +196,8 @@ static void *ane_create(int width, int height, int threads)
 	bool ok = false;
 
 	(void)threads;
-	if (width <= 0 || height <= 0 || (width & 1) || (height & 1))
+	if (width <= 0 || height <= 0 || (width & 1) || (height & 1) ||
+	    width > CDN_MAX_FRAME_DIM || height > CDN_MAX_FRAME_DIM)
 		return NULL;
 	a = calloc(1, sizeof(*a));
 	if (!a)
@@ -211,7 +231,9 @@ static void *ane_create(int width, int height, int threads)
 	a->in_size = (size_t)load.surface_size[0];
 	a->out_size = (size_t)load.surface_size[1];
 	if (load.surface_count != 2 || load.surface_direction[0] != 1 ||
-	    load.surface_direction[1] != 2 || a->in_size < IN_PLANES * a->row * a->gh ||
+	    load.surface_direction[1] != 2 ||
+	    load.surface_size[0] > SIZE_MAX - 63 || load.surface_size[1] > SIZE_MAX - 63 ||
+	    a->in_size < IN_PLANES * a->row * a->gh ||
 	    a->out_size < OUT_PLANES * a->row * a->gh) {
 		fprintf(stderr, "camera-denoise: ane: %s does not fit %dx%d\n", dir, width, height);
 		goto out;
@@ -220,13 +242,20 @@ static void *ane_create(int width, int height, int threads)
 		long page = sysconf(_SC_PAGESIZE);
 		/* only the residual planes of the output are read */
 		size_t used = (size_t)IN_PLANES * a->row * a->gh;
-		void *in, *out;
+		void *in = MAP_FAILED, *out = MAP_FAILED;
 
-		a->in_map = (a->in_size + page - 1) & ~(size_t)(page - 1);
-		a->out_map = (used + page - 1) & ~(size_t)(page - 1);
-		in = mmap(NULL, a->in_map, PROT_READ | PROT_WRITE, MAP_SHARED, a->fd, ANE_H16_MMAP_OFFSET(0));
-		out = in == MAP_FAILED ? MAP_FAILED :
-			mmap(NULL, a->out_map, PROT_READ, MAP_SHARED, a->fd, ANE_H16_MMAP_OFFSET(1));
+		if (page > 0 && (size_t)page <= SIZE_MAX - a->in_size &&
+		    (size_t)page <= SIZE_MAX - used) {
+			size_t psz = (size_t)page;
+
+			a->in_map = (a->in_size + psz - 1) & ~(psz - 1);
+			a->out_map = (used + psz - 1) & ~(psz - 1);
+			in = mmap(NULL, a->in_map, PROT_READ | PROT_WRITE, MAP_SHARED, a->fd,
+				  ANE_H16_MMAP_OFFSET(0));
+			if (in != MAP_FAILED)
+				out = mmap(NULL, a->out_map, PROT_READ, MAP_SHARED, a->fd,
+					   ANE_H16_MMAP_OFFSET(1));
+		}
 		if (out != MAP_FAILED) {
 			a->in = in;
 			a->out = out;
@@ -277,7 +306,9 @@ static int ane_process(void *state, const struct cdn_frame *in, struct cdn_frame
 		exec = (struct ane_h16_exec){ 0, 2, ANE_H16_EXEC_IN_PLACE };
 
 	(void)info;
-	if (in->width != 2 * a->gw || in->height != 2 * a->gh)
+	if (!a || !in || !out ||
+	    in->width != 2 * a->gw || in->height != 2 * a->gh ||
+	    out->width != 2 * a->gw || out->height != 2 * a->gh)
 		return -EINVAL;
 	for (int y = 0; y < a->gh; y++)
 		for (int by = 0; by < 2; by++) {
@@ -307,8 +338,10 @@ static int ane_process(void *state, const struct cdn_frame *in, struct cdn_frame
 		}
 	if (ioctl(a->fd, ANE_IOCTL_H16_EXEC, &exec))
 		return -errno;
-	if (strength < 0.0f) strength = 0.0f;
-	if (strength > 1.0f) strength = 1.0f;
+	if (!(strength > 0.0f))
+		strength = 0.0f;
+	else if (strength > 1.0f)
+		strength = 1.0f;
 	const float k = 255.0f * strength;
 	for (int y = 0; y < a->gh; y++)
 		for (int by = 0; by < 2; by++) {
@@ -339,8 +372,8 @@ static int ane_process(void *state, const struct cdn_frame *in, struct cdn_frame
 				float v0 = src[2 * x] + k * (float)r0[x] + 0.5f;
 				float v1 = src[2 * x + 1] + k * (float)r1[x] + 0.5f;
 
-				dst[2 * x] = v0 < 0.0f ? 0 : v0 > 255.0f ? 255 : (uint8_t)v0;
-				dst[2 * x + 1] = v1 < 0.0f ? 0 : v1 > 255.0f ? 255 : (uint8_t)v1;
+				dst[2 * x] = !(v0 > 0.0f) ? 0 : v0 >= 255.0f ? 255 : (uint8_t)v0;
+				dst[2 * x + 1] = !(v1 > 0.0f) ? 0 : v1 >= 255.0f ? 255 : (uint8_t)v1;
 			}
 		}
 	for (int y = 0; y < in->height / 2; y++)
