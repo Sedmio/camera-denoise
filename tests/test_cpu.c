@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* CPU backend: NEON and scalar agree bit for bit, and noise goes down. */
+#include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -113,6 +115,70 @@ int main(void)
 		cdn_cpu_process_ex(sb, &fi, &fb, INFINITY, true);
 		if (memcmp(o1, o2, fs)) {
 			fprintf(stderr, "+Inf strength scalar/NEON mismatch\n");
+			fails++;
+		}
+	}
+	/* Reject NULL arguments, short/negative strides, and huge overflowing dimensions. */
+	{
+		struct cdn_frame valid = { n, n + W * H, W, H, W, W };
+		struct cdn_frame out_ok = { o1, o1 + W * H, W, H, W, W };
+		struct cdn_frame bad;
+
+		if (cdn_cpu_process_ex(NULL, &valid, &out_ok, 1.0f, false) != -EINVAL ||
+		    cdn_cpu_process_ex(sa, NULL, &out_ok, 1.0f, false) != -EINVAL ||
+		    cdn_cpu_process_ex(sa, &valid, NULL, 1.0f, false) != -EINVAL) {
+			fprintf(stderr, "NULL ctx/frame not rejected with -EINVAL\n");
+			fails++;
+		}
+		bad = valid; bad.y = NULL;
+		if (cdn_cpu_process_ex(sa, &bad, &out_ok, 1.0f, false) != -EINVAL) {
+			fprintf(stderr, "NULL in->y not rejected\n");
+			fails++;
+		}
+		bad = valid; bad.uv = NULL;
+		if (cdn_cpu_process_ex(sa, &bad, &out_ok, 1.0f, false) != -EINVAL) {
+			fprintf(stderr, "NULL in->uv not rejected\n");
+			fails++;
+		}
+		bad = out_ok; bad.y = NULL;
+		if (cdn_cpu_process_ex(sa, &valid, &bad, 1.0f, false) != -EINVAL) {
+			fprintf(stderr, "NULL out->y not rejected\n");
+			fails++;
+		}
+		bad = out_ok; bad.uv = NULL;
+		if (cdn_cpu_process_ex(sa, &valid, &bad, 1.0f, false) != -EINVAL) {
+			fprintf(stderr, "NULL out->uv not rejected\n");
+			fails++;
+		}
+		bad = valid; bad.stride_y = W - 2;
+		if (cdn_cpu_process_ex(sa, &bad, &out_ok, 1.0f, false) != -EINVAL) {
+			fprintf(stderr, "short in->stride_y not rejected\n");
+			fails++;
+		}
+		bad = valid; bad.stride_uv = -W;
+		if (cdn_cpu_process_ex(sa, &bad, &out_ok, 1.0f, false) != -EINVAL) {
+			fprintf(stderr, "negative in->stride_uv not rejected\n");
+			fails++;
+		}
+		bad = out_ok; bad.stride_y = 0;
+		if (cdn_cpu_process_ex(sa, &valid, &bad, 1.0f, false) != -EINVAL) {
+			fprintf(stderr, "zero out->stride_y not rejected\n");
+			fails++;
+		}
+		bad = out_ok; bad.stride_uv = W - 1;
+		if (cdn_cpu_process_ex(sa, &valid, &bad, 1.0f, false) != -EINVAL) {
+			fprintf(stderr, "short out->stride_uv not rejected\n");
+			fails++;
+		}
+		cdn_cpu_backend()->reset(NULL);
+		if (cdn_cpu_backend()->noise_sigma(NULL) != 0.0f) {
+			fprintf(stderr, "noise_sigma(NULL) != 0\n");
+			fails++;
+		}
+		if (cdn_cpu_create(CDN_MAX_FRAME_DIM + 2, 64, 1) != NULL ||
+		    cdn_cpu_create(64, CDN_MAX_FRAME_DIM + 2, 1) != NULL ||
+		    cdn_cpu_create(INT_MAX & ~1, INT_MAX & ~1, 1) != NULL) {
+			fprintf(stderr, "oversized dimensions should be rejected\n");
 			fails++;
 		}
 	}
