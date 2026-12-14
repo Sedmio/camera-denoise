@@ -28,7 +28,7 @@ bool cdn_frame_from_buffer(struct spa_buffer *b, const struct spa_video_info_raw
 {
 	if (!b || !f || !fr || !b->datas || !b->n_datas || b->n_datas > 2 ||
 	    !f->size.width || !f->size.height || (f->size.width&1) || (f->size.height&1) ||
-	    f->size.width > INT_MAX || f->size.height > INT_MAX) return false;
+	    f->size.width > CDN_MAX_FRAME_DIM || f->size.height > CDN_MAX_FRAME_DIM) return false;
 	int w = (int)f->size.width, h = (int)f->size.height;
 	struct spa_data *d = &b->datas[0];
 	fr->width = w; fr->height = h;
@@ -58,7 +58,10 @@ bool cdn_frame_from_buffer(struct spa_buffer *b, const struct spa_video_info_raw
 bool cdn_frame_dmabuf(struct spa_buffer *b, const struct cdn_frame *f,
 		     struct cdn_dmabuf *dma)
 {
-	if (!b || !f || !dma || !b->datas || !b->n_datas || b->n_datas > 2) return false;
+	if (!b || !f || !dma || !b->datas || !b->n_datas || b->n_datas > 2 ||
+	    f->width <= 0 || f->height <= 0 || (f->width&1) || (f->height&1) ||
+	    f->width > CDN_MAX_FRAME_DIM || f->height > CDN_MAX_FRAME_DIM ||
+	    f->stride_y < f->width || f->stride_uv < f->width) return false;
 	struct spa_data *y = &b->datas[0], *uv = b->n_datas == 2 ? &b->datas[1] : y;
 	if (y->type != SPA_DATA_DmaBuf || uv->type != SPA_DATA_DmaBuf ||
 	    !y->chunk || !uv->chunk || y->fd < 0 || uv->fd < 0 ||
@@ -90,8 +93,9 @@ bool cdn_output_layout(uint32_t width, uint32_t height, int *stride, uint32_t *s
 bool cdn_output_frame(const struct spa_data *d, uint32_t width, uint32_t height, int stride,
 		      struct cdn_frame *fr)
 {
-	if (!d || !d->data || stride <= 0 || (uint64_t)stride < width ||
-	    !width || !height || width > INT_MAX || height > INT_MAX) return false;
+	if (!d || !d->data || !fr || stride <= 0 || (uint64_t)stride < width ||
+	    !width || !height || (width&1) || (height&1) ||
+	    width > CDN_MAX_FRAME_DIM || height > CDN_MAX_FRAME_DIM) return false;
 	uint64_t luma = (uint64_t)stride*height;
 	if ((uint64_t)d->maxsize < luma + (uint64_t)stride*(height/2)) return false;
 	*fr = (struct cdn_frame){ d->data, (uint8_t *)d->data + luma, (int)width, (int)height,
@@ -108,7 +112,7 @@ static bool pod_offers_nv12(const struct spa_pod *p)
 	if (!prop)
 		return false;
 	v = spa_pod_get_values(&prop->value, &n, &choice);
-	if (v->type != SPA_TYPE_Id)
+	if (!v || v->type != SPA_TYPE_Id || v->size != sizeof(uint32_t))
 		return false;
 	for (uint32_t i = 0; i < n; i++)
 		if (((const uint32_t *)SPA_POD_BODY_CONST(v))[i] == SPA_VIDEO_FORMAT_NV12)
@@ -146,5 +150,7 @@ struct spa_pod *cdn_output_format(const struct spa_pod *camera)
 
 bool cdn_format_equal(const struct spa_pod *a, const struct spa_pod *b)
 {
+	if (!a || !b)
+		return false;
 	return SPA_POD_SIZE(a) == SPA_POD_SIZE(b) && !memcmp(a, b, SPA_POD_SIZE(a));
 }

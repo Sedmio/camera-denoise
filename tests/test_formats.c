@@ -56,6 +56,37 @@ int main(void)
 	/* A format choice that includes NV12 publishes NV12 alone. */
 	CHECK(cdn_format_equal(l, p));
 	CHECK(!cdn_output_format(yuy2));
+	/* NULL pods must not dereference in cdn_format_equal(). */
+	CHECK(!cdn_format_equal(NULL, p));
+	CHECK(!cdn_format_equal(a, NULL));
+	CHECK(!cdn_format_equal(NULL, NULL));
+	/* Malformed SPA_TYPE_Choice with oversized SPA_TYPE_Id stride must be rejected. */
+	struct {
+		struct spa_pod_object obj;
+		struct spa_pod_prop prop;
+		struct spa_pod_choice_body choice;
+		uint32_t vals[4];
+	} *bad = calloc(1, sizeof(*bad));
+	CHECK(bad != NULL);
+	if (bad) {
+		bad->obj.pod.type = SPA_TYPE_Object;
+		bad->obj.pod.size = sizeof(*bad) - sizeof(struct spa_pod);
+		bad->obj.body.type = SPA_TYPE_OBJECT_Format;
+		bad->obj.body.id = SPA_PARAM_EnumFormat;
+		bad->prop.key = SPA_FORMAT_VIDEO_format;
+		bad->prop.value.type = SPA_TYPE_Choice;
+		bad->prop.value.size = sizeof(bad->choice) + sizeof(bad->vals);
+		bad->choice.type = SPA_CHOICE_Enum;
+		bad->choice.child.type = SPA_TYPE_Id;
+		bad->choice.child.size = 8;
+		bad->vals[0] = SPA_VIDEO_FORMAT_YUY2;
+		bad->vals[1] = SPA_VIDEO_FORMAT_NV12;
+		bad->vals[2] = SPA_VIDEO_FORMAT_YUY2;
+		struct spa_pod *bad_out = cdn_output_format(&bad->obj.pod);
+		CHECK(!bad_out);
+		free(bad_out);
+		free(bad);
+	}
 	free(a); free(p); free(l);
 	if (fails)
 		fprintf(stderr, "%d failures\n", fails);

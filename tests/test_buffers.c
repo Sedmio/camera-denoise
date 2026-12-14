@@ -47,6 +47,16 @@ int main(void)
 	b.n_datas=0; CHECK(!cdn_frame_from_buffer(&b,&fmt,&f)); CHECK(!cdn_frame_dmabuf(&b,&f,&dma));
 	b.n_datas=3; CHECK(!cdn_frame_from_buffer(&b,&fmt,&f)); CHECK(!cdn_frame_dmabuf(&b,&f,&dma));
 	b.n_datas=1; chunks[0].size=432; CHECK(!cdn_frame_from_buffer(&b,&fmt,&f));
+	/* Dimensions above CDN_MAX_FRAME_DIM are refused on buffer import. */
+	struct spa_video_info_raw over = {.size={CDN_MAX_FRAME_DIM+2, 18}};
+	CHECK(!cdn_frame_from_buffer(&b,&over,&f));
+	/* cdn_frame_dmabuf refuses invalid frame geometry or negative/short strides. */
+	struct cdn_frame bad = f;
+	bad.stride_y = -24; CHECK(!cdn_frame_dmabuf(&b,&bad,&dma));
+	bad = f; bad.stride_uv = 8; CHECK(!cdn_frame_dmabuf(&b,&bad,&dma));
+	bad = f; bad.width = -18; CHECK(!cdn_frame_dmabuf(&b,&bad,&dma));
+	bad = f; bad.height = 17; CHECK(!cdn_frame_dmabuf(&b,&bad,&dma));
+	bad = f; bad.width = CDN_MAX_FRAME_DIM + 2; CHECK(!cdn_frame_dmabuf(&b,&bad,&dma));
 	close(fd);
 
 	/* Output layout: stride rounded to 16, NV12 size, no 32-bit wrap. */
@@ -78,6 +88,10 @@ int main(void)
 	od.data=NULL; CHECK(!cdn_output_frame(&od,18,18,stride,&o)); od.data=out;
 	CHECK(!cdn_output_frame(&od,18,18,16,&o));		/* stride below the width */
 	CHECK(!cdn_output_frame(&od,18,18,0,&o));
+	CHECK(!cdn_output_frame(&od,18,18,stride,NULL));
+	CHECK(!cdn_output_frame(&od,17,18,stride,&o));
+	CHECK(!cdn_output_frame(&od,18,17,stride,&o));
+	CHECK(!cdn_output_frame(&od,CDN_MAX_FRAME_DIM+2,2,CDN_MAX_FRAME_DIM+2,&o));
 	/* A 128 KiB mapping for the wrapping 65522x43692 frame is refused. */
 	od.maxsize=131072;
 	CHECK(!cdn_output_frame(&od,65522,43692,65536,&o));

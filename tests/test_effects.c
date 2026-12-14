@@ -51,7 +51,28 @@ int main(void)
 	memset(src,77,sizeof(src)); memset(dst,0xa5,sizeof(dst));
 	struct cdn_frame in={src,src+48,8,4,12,12},out={dst,dst+48,8,4,12,12};
 	uint64_t pts=0,seq=0;
+	/* Invalid handles, NULL planes, mismatched geometry, and short strides are rejected. */
+	uint8_t *big = calloc(1, 16 * 8 * 3 / 2);
+	uint8_t *small = calloc(1, 4 * 2 * 3 / 2);
+	assert(big && small);
+	struct cdn_frame too_big = {big, big + 16 * 8, 16, 8, 16, 16};
+	struct cdn_frame too_small = {small, small + 4 * 2, 4, 2, 4, 4};
+	struct cdn_frame bad_stride = {src, src + 48, 8, 4, 4, 12};
+	struct cdn_frame null_uv = {src, NULL, 8, 4, 12, 12};
+	assert(!cdn_effects_submit(NULL, &in, 1000, 1));
+	assert(!cdn_effects_submit(a, NULL, 1000, 1));
+	assert(!cdn_effects_submit(a, &null_uv, 1000, 1));
+	assert(!cdn_effects_submit(a, &too_big, 1000, 1));
+	assert(!cdn_effects_submit(a, &too_small, 1000, 1));
+	assert(!cdn_effects_submit(a, &bad_stride, 1000, 1));
 	assert(cdn_effects_submit(a,&in,1000,123));
+	assert(!cdn_effects_take(NULL, &out, &pts, &seq));
+	assert(!cdn_effects_take(a, NULL, &pts, &seq));
+	assert(!cdn_effects_take(a, &out, NULL, &seq));
+	assert(!cdn_effects_take(a, &out, &pts, NULL));
+	assert(!cdn_effects_take(a, &too_small, &pts, &seq));
+	assert(!cdn_effects_take(a, &bad_stride, &pts, &seq));
+	free(big); free(small);
 	assert(cdn_effects_submit(b,&in,2000,456));
 	assert(take(a,&out,&pts,&seq));
 	assert(pts==1000 && seq==123 && dst[0]==1 && dst[1]==77 && dst[48]==77);

@@ -12,6 +12,12 @@
 
 void cdn_frame_copy(const struct cdn_frame *in, struct cdn_frame *out)
 {
+	if (!in || !out || !in->y || !in->uv || !out->y || !out->uv ||
+	    in->width <= 0 || in->height <= 0 ||
+	    in->width != out->width || in->height != out->height ||
+	    in->stride_y < in->width || in->stride_uv < in->width ||
+	    out->stride_y < in->width || out->stride_uv < in->width)
+		return;
 	for (int y = 0; y < in->height; y++)
 		memcpy(out->y + (size_t)y * out->stride_y,
 		       in->y + (size_t)y * in->stride_y, (size_t)in->width);
@@ -56,7 +62,7 @@ static const struct cdn_backend_ops *load_plugin(const char *name)
 	struct plugin *p;
 	const struct cdn_backend_ops *ops;
 
-	if (strchr(name, '/') || strlen(name) > 64)
+	if (!name || !*name || strchr(name, '/') || strlen(name) > 64)
 		return NULL;
 	for (unsigned i = 0; i < nplugins; i++)
 		if (!strcmp(plugins[i].name, name))
@@ -84,7 +90,7 @@ static const struct cdn_backend_ops *load_plugin(const char *name)
 	p->ops = ops;
 	dmabuf_entry = (cdn_backend_dmabuf_entry_fn)dlsym(dl, CDN_DMABUF_ENTRY);
 	p->dmabuf = dmabuf_entry ? dmabuf_entry() : NULL;
-	if (p->dmabuf && p->dmabuf->abi != CDN_DMABUF_ABI)
+	if (p->dmabuf && (p->dmabuf->abi != CDN_DMABUF_ABI || !p->dmabuf->process))
 		p->dmabuf = NULL;
 	p->query = (cdn_backend_query_fn)dlsym(dl, CDN_QUERY_ENTRY);
 	/* stays loaded for the life of the process */
