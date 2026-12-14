@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -47,19 +48,20 @@ static int set_key(struct cdn_config *c, const char *k, const char *v, bool sett
 	char *end;
 	double d = strtod(v, &end);
 	bool num = end != v && *trim(end) == 0 && isfinite(d);
+	bool fnum = num && fabs(d) <= (double)FLT_MAX;
 
 	/* Board data declares framing capability; a user's settings file may opt
 	 * in on other boards (their choice), with the same keys and bounds. */
 	if (!strcmp(k, "framing-supported") && (!strcmp(v,"true") || !strcmp(v,"false")))
 		c->framing.supported = !strcmp(v,"true");
-	else if (!strcmp(k,"framing-zoom-min") && num) c->framing.minimum = (float)d;
-	else if (!strcmp(k,"framing-zoom-max") && num) c->framing.maximum = (float)d;
-	else if (!strcmp(k,"framing-zoom-default") && num) c->framing.default_zoom = (float)d;
+	else if (!strcmp(k,"framing-zoom-min") && fnum) c->framing.minimum = (float)d;
+	else if (!strcmp(k,"framing-zoom-max") && fnum) c->framing.maximum = (float)d;
+	else if (!strcmp(k,"framing-zoom-default") && fnum) c->framing.default_zoom = (float)d;
 	else if (!strcmp(k, "enter-gain") && num && d >= 0 && d <= UINT_MAX) c->trig.enter_gain = (unsigned)d;
 	else if (!strcmp(k, "exit-gain") && num && d >= 0 && d <= UINT_MAX) c->trig.exit_gain = (unsigned)d;
-	else if (!strcmp(k, "enter-noise") && num) c->trig.enter_noise = (float)d;
-	else if (!strcmp(k, "exit-noise") && num) c->trig.exit_noise = (float)d;
-	else if (!strcmp(k, "fps-threshold") && num && d >= 0) c->trig.fps_threshold = (float)d;
+	else if (!strcmp(k, "enter-noise") && fnum) c->trig.enter_noise = (float)d;
+	else if (!strcmp(k, "exit-noise") && fnum) c->trig.exit_noise = (float)d;
+	else if (!strcmp(k, "fps-threshold") && fnum && d >= 0) c->trig.fps_threshold = (float)d;
 	else if (!strcmp(k, "ramp-up-frames") && num && d >= 0 && d <= INT_MAX) c->trig.ramp_up_frames = (int)d;
 	else if (!strcmp(k, "ramp-down-frames") && num && d >= 0 && d <= INT_MAX) c->trig.ramp_down_frames = (int)d;
 	else if (settings && !strcmp(k, "mode")) return cdn_mode_parse(v, &c->mode);
@@ -89,9 +91,13 @@ static int set_key(struct cdn_config *c, const char *k, const char *v, bool sett
 /* section == NULL: apply [denoise]; else apply [section] only */
 static int parse(struct cdn_config *c, const char *path, const char *section, bool *found)
 {
-	FILE *f = fopen(path, "r");
+	FILE *f;
 	char line[512], cur[128] = "";
 	int lineno = 0, err = 0;
+
+	if (!path)
+		return 0;
+	f = fopen(path, "r");
 
 	if (!f)
 		return errno == ENOENT ? 0 : (fprintf(stderr, "camera-denoise: %s: %s\n", path, strerror(errno)), -1);
@@ -114,10 +120,14 @@ static int parse(struct cdn_config *c, const char *path, const char *section, bo
 		if (!*s || *s == '#' || *s == ';')
 			continue;
 		if (*s == '[') {
-			char *e = strchr(s, ']');
+			char *e = strchr(s, ']'), *tail, *name;
 			if (!e) { err = -2; break; }
 			*e = 0;
-			snprintf(cur, sizeof(cur), "%s", trim(s + 1));
+			tail = trim(e + 1);
+			if (*tail && *tail != '#' && *tail != ';') { err = -2; break; }
+			name = trim(s + 1);
+			if (!*name || strlen(name) >= sizeof(cur)) { err = -2; break; }
+			snprintf(cur, sizeof(cur), "%s", name);
 			if (section && found && !strcmp(cur, section))
 				*found = true;
 			continue;
@@ -291,6 +301,8 @@ int cdn_config_load_profile(struct cdn_config *c, const char *sensor,
 {
 	bool matched = false;
 
+	if (!c)
+		return -1;
 	defaults(c);
 	if (sensor && *sensor) {
 		char sec[sizeof(c->board)];
@@ -339,9 +351,11 @@ int cdn_config_load_profile(struct cdn_config *c, const char *sensor,
 		if (found)
 			snprintf(c->board, sizeof(c->board), "%s", fallback);
 	}
-	for (int i = 0; i < nsettings; i++)
-		if (settings[i] && parse(c, settings[i], NULL, NULL))
-			return -1;
+	if (settings) {
+		for (int i = 0; i < nsettings; i++)
+			if (settings[i] && parse(c, settings[i], NULL, NULL))
+				return -1;
+	}
 	if (!(1 <= c->framing.minimum && c->framing.minimum <= c->framing.default_zoom &&
 		  c->framing.default_zoom <= c->framing.maximum && c->framing.maximum <= 6)) {
 		fprintf(stderr, "camera-denoise: invalid framing zoom range (needs 1 <= min <= default <= max <= 6)\n");

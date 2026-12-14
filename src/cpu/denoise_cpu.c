@@ -99,6 +99,9 @@ struct cdn_cpu {
 	pthread_t thr[MAX_THREADS];
 	struct band band[MAX_THREADS];
 	struct worker_arg wargs[MAX_THREADS];
+	pthread_mutex_t init_mu;
+	pthread_cond_t init_cv;
+	int init_state; /* 0 = starting, 1 = run, -1 = abort */
 	pthread_barrier_t start, phase, done;
 	atomic_bool quit;
 	bool use_neon;
@@ -124,7 +127,7 @@ static inline int16_t clamp16(int v, int lo, int hi)
 /* noise estimation (scalar, subsampled)                                   */
 
 /* interpolated median of a 256-bin histogram, x16 */
-static int hist_median16(const uint16_t *bins, uint32_t n)
+static int hist_median16(const uint32_t *bins, uint32_t n)
 {
 	uint32_t acc = 0, half = n / 2;
 
@@ -166,7 +169,7 @@ static int temporal_scale16(const uint8_t *src, int stride, const int16_t *hist,
 
 	for (int by = 0; by < NB_Y; by++)
 		for (int bx = 0; bx < NB_X; bx++) {
-			uint16_t bins[256] = { 0 };
+			uint32_t bins[256] = { 0 };
 			uint32_t n = 0, sum = 0;
 
 			for (int y = by * bh + 1; y < (by + 1) * bh - 1; y += 4)
@@ -663,6 +666,14 @@ static void *worker(void *p)
 	struct worker_arg *a = p;
 	struct cdn_cpu *s = a->s;
 
+	pthread_mutex_lock(&s->init_mu);
+	while (s->init_state == 0)
+		pthread_cond_wait(&s->init_cv, &s->init_mu);
+	int state = s->init_state;
+	pthread_mutex_unlock(&s->init_mu);
+	if (state < 0)
+		return NULL;
+
 	for (;;) {
 		pthread_barrier_wait(&s->start);
 		if (atomic_load(&s->quit))
@@ -697,7 +708,8 @@ static void *cpu_create(int width, int height, int threads)
 {
 	struct cdn_cpu *s;
 
-	if (width < 16 || height < 16 || (width & 1) || (height & 1))
+	if (width < 16 || height < 16 || (width & 1) || (height & 1) ||
+	    width > CDN_MAX_FRAME_DIM || height > CDN_MAX_FRAME_DIM)
 		return NULL;
 	s = calloc(1, sizeof(*s));
 	if (!s)
@@ -740,19 +752,59 @@ static void *cpu_create(int width, int height, int threads)
 		threads = 1;
 		rows = height;
 	}
-	s->nthreads = threads;
-	for (int i = 0; i < threads; i++) {
-		s->band[i].y0 = i * rows;
-		s->band[i].y1 = i == threads - 1 ? height : (i + 1) * rows;
-	}
+	s->nthreads = 1;
+	s->band[0].y0 = 0;
+	s->band[0].y1 = height;
 	if (threads > 1) {
-		pthread_barrier_init(&s->start, NULL, threads);
-		pthread_barrier_init(&s->phase, NULL, threads);
-		pthread_barrier_init(&s->done, NULL, threads);
-		for (int i = 1; i < threads; i++) {
-			s->wargs[i].s = s;
-			s->wargs[i].idx = i;
-			pthread_create(&s->thr[i], NULL, worker, &s->wargs[i]);
+		bool mu_ok = false, cv_ok = false;
+		bool start_ok = false, phase_ok = false, done_ok = false;
+		int spawned = 0;
+
+		for (int i = 0; i < threads; i++) {
+			s->band[i].y0 = i * rows;
+			s->band[i].y1 = i == threads - 1 ? height : (i + 1) * rows;
+		}
+		mu_ok = pthread_mutex_init(&s->init_mu, NULL) == 0;
+		cv_ok = mu_ok && pthread_cond_init(&s->init_cv, NULL) == 0;
+		start_ok = cv_ok && pthread_barrier_init(&s->start, NULL, (unsigned)threads) == 0;
+		phase_ok = start_ok && pthread_barrier_init(&s->phase, NULL, (unsigned)threads) == 0;
+		done_ok = phase_ok && pthread_barrier_init(&s->done, NULL, (unsigned)threads) == 0;
+		if (done_ok) {
+			for (int i = 1; i < threads; i++) {
+				s->wargs[i].s = s;
+				s->wargs[i].idx = i;
+				if (pthread_create(&s->thr[i], NULL, worker, &s->wargs[i]) != 0)
+					break;
+				spawned = i;
+			}
+		}
+		if (done_ok && spawned == threads - 1) {
+			pthread_mutex_lock(&s->init_mu);
+			s->init_state = 1;
+			pthread_cond_broadcast(&s->init_cv);
+			pthread_mutex_unlock(&s->init_mu);
+			s->nthreads = threads;
+		} else {
+			if (spawned > 0) {
+				pthread_mutex_lock(&s->init_mu);
+				s->init_state = -1;
+				pthread_cond_broadcast(&s->init_cv);
+				pthread_mutex_unlock(&s->init_mu);
+				for (int i = 1; i <= spawned; i++)
+					pthread_join(s->thr[i], NULL);
+			}
+			if (done_ok)
+				pthread_barrier_destroy(&s->done);
+			if (phase_ok)
+				pthread_barrier_destroy(&s->phase);
+			if (start_ok)
+				pthread_barrier_destroy(&s->start);
+			if (cv_ok)
+				pthread_cond_destroy(&s->init_cv);
+			if (mu_ok)
+				pthread_mutex_destroy(&s->init_mu);
+			s->band[0].y0 = 0;
+			s->band[0].y1 = height;
 		}
 	}
 	return s;
@@ -772,6 +824,8 @@ void cdn_cpu_destroy(void *p)
 		pthread_barrier_destroy(&s->start);
 		pthread_barrier_destroy(&s->phase);
 		pthread_barrier_destroy(&s->done);
+		pthread_cond_destroy(&s->init_cv);
+		pthread_mutex_destroy(&s->init_mu);
 	}
 	free(s->hy);
 	free(s->huv);
@@ -788,7 +842,8 @@ void cdn_cpu_destroy(void *p)
 
 static void cpu_reset(void *p)
 {
-	((struct cdn_cpu *)p)->valid = false;
+	if (p)
+		((struct cdn_cpu *)p)->valid = false;
 }
 
 static void seed_history(struct cdn_cpu *s, const struct cdn_frame *in)
@@ -819,8 +874,10 @@ int cdn_cpu_process_ex(void *p, const struct cdn_frame *in, struct cdn_frame *ou
 {
 	struct cdn_cpu *s = p;
 
-	if (in->width != s->w || in->height != s->h || out->width != s->w ||
-	    out->height != s->h)
+	if (!s || !in || !out || !in->y || !in->uv || !out->y || !out->uv ||
+	    in->width != s->w || in->height != s->h || out->width != s->w ||
+	    out->height != s->h || in->stride_y < s->w || in->stride_uv < s->w ||
+	    out->stride_y < s->w || out->stride_uv < s->w)
 		return -EINVAL;
 	s->use_neon = neon && CDN_NEON;
 	if (!s->valid) {
@@ -851,7 +908,7 @@ static int cpu_process(void *p, const struct cdn_frame *in, struct cdn_frame *ou
 
 static float cpu_noise_sigma(void *p)
 {
-	return ((struct cdn_cpu *)p)->sigma_y;
+	return p ? ((struct cdn_cpu *)p)->sigma_y : 0.0f;
 }
 
 void *cdn_cpu_create(int width, int height, int threads)

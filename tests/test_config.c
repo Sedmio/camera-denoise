@@ -318,9 +318,14 @@ int main(int argc, char **argv)
 			"exit-gain = -5\n",
 			"exit-gain = nan\n",
 			"enter-noise = nan\n",
+			"enter-noise = 1e300\n",
 			"exit-noise = inf\n",
+			"exit-noise = -1e300\n",
 			"fps-threshold = nan\n",
 			"fps-threshold = -1\n",
+			"fps-threshold = 1e300\n",
+			"framing-zoom-max = 1e300\n",
+			"framing-zoom-min = -1e300\n",
 			"ramp-up-frames = -1\n",
 			"ramp-up-frames = nan\n",
 			"ramp-down-frames = 1e20\n",
@@ -359,6 +364,36 @@ int main(int argc, char **argv)
 		fputs("\n", f);
 		fclose(f);
 		CHECK(cdn_config_load(&c, compat, boards, se, 1) != 0);
+
+		/* Section header syntax: reject trailing garbage, empty, and >=128-byte names; allow comments. */
+		f = fopen(edge, "w");
+		fputs("[denoise] garbage\nmode = off\n", f);
+		fclose(f);
+		CHECK(cdn_config_load(&c, compat, boards, se, 1) != 0);
+
+		f = fopen(edge, "w");
+		fputs("[]\nmode = off\n", f);
+		fclose(f);
+		CHECK(cdn_config_load(&c, compat, boards, se, 1) != 0);
+
+		f = fopen(edge, "w");
+		fputc('[', f);
+		for (int i = 0; i < 140; i++) fputc('a', f);
+		fputs("]\nmode = off\n", f);
+		fclose(f);
+		CHECK(cdn_config_load(&c, compat, boards, se, 1) != 0);
+
+		f = fopen(edge, "w");
+		fputs("[denoise] # inline comment\nmode = off\n", f);
+		fclose(f);
+		CHECK(cdn_config_load(&c, compat, boards, se, 1) == 0 && c.mode == CDN_MODE_OFF);
+
+		/* NULL boards_path or NULL settings array must not segfault. */
+		CHECK(cdn_config_load_profile(&c, "imx958-uw", "of:apple,center-stage",
+					      compat, NULL, NULL, 0) == 0);
+		CHECK(c.board[0] == 0);
+		CHECK(cdn_config_load(&c, compat, NULL, NULL, 1) == 0);
+		CHECK(cdn_config_load_profile(NULL, NULL, NULL, compat, boards, NULL, 0) != 0);
 		remove(edge);
 	}
 	remove(compat); remove(boards); remove(user); remove(bad);
