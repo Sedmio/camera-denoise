@@ -288,6 +288,52 @@ static void test_manual_and_limits(void)
 	CHECK(fabs(cx(&r.w) - before) <= r.f.p.pan_speed * r.f.p.max_step * 1920 + 1e-6);
 }
 
+static void test_nonfinite_and_bounds(void)
+{
+	struct cdn_scaler s;
+	/* Widths that would wrap uint32_t (width + 2) or become negative as int. */
+	CHECK(cdn_scaler_init(&s, 0xfffffffeu, 4) != 0);
+	CHECK(cdn_scaler_init(&s, 0x80000000u, 4) != 0);
+
+	/* Non-finite window fields must never cause UB casts or OOB reads. */
+	const int w = 64, h = 48;
+	uint8_t *in = frame(w, h), *out = frame(w, h);
+	memset(in, 42, (size_t)w * h * 3 / 2);
+	CHECK(cdn_scaler_init(&s, w, h) == 0);
+	const struct cdn_window bad_wins[] = {
+		{ NAN, 0, 32, 24 },
+		{ 0, NAN, 32, 24 },
+		{ 0, 0, NAN, 24 },
+		{ 0, 0, 32, NAN },
+		{ INFINITY, -INFINITY, INFINITY, -INFINITY },
+	};
+	for (size_t i = 0; i < sizeof(bad_wins) / sizeof(bad_wins[0]); i++)
+		cdn_nv12_crop_scale(&s, in, out, &bad_wins[i]);
+	cdn_scaler_free(&s);
+	free(in); free(out);
+
+	/* Non-finite zoom bounds/defaults and non-finite face boxes stay finite. */
+	struct run r;
+	cdn_framer_init(&r.f, NULL, 1920, 1080, NAN, INFINITY, NAN, NAN);
+	cdn_framer_step(&r.f, 1000000000ull, &r.w);
+	CHECK(isfinite(r.w.x) && isfinite(r.w.y) && isfinite(r.w.w) && isfinite(r.w.h));
+	CHECK(r.w.w == 1920 && r.w.h == 1080);
+
+	run_init(&r, 0);
+	struct cdn_window baseline = r.w;
+	const struct cdn_face bad_faces[] = {
+		{ NAN, 0.3f, 0.1f, 0.1f, 0.95f },
+		{ 0.3f, INFINITY, 0.1f, 0.1f, 0.95f },
+		{ 0.3f, 0.3f, INFINITY, 0.1f, 0.95f },
+		{ 0.3f, 0.3f, 0.1f, INFINITY, 0.95f },
+		{ 0.3f, 0.3f, 0.1f, 0.1f, INFINITY },
+	};
+	for (unsigned i = 0; i < 12; i++)
+		run_frame(&r, bad_faces, (unsigned)(sizeof(bad_faces) / sizeof(bad_faces[0])), i);
+	CHECK(isfinite(r.w.x) && isfinite(r.w.y) && isfinite(r.w.w) && isfinite(r.w.h));
+	CHECK(fabs(r.w.x - baseline.x) < 1e-6 && fabs(r.w.w - baseline.w) < 1e-6);
+}
+
 int main(void)
 {
 	test_identity();
@@ -299,6 +345,7 @@ int main(void)
 	test_overshoot();
 	test_lost();
 	test_manual_and_limits();
+	test_nonfinite_and_bounds();
 	if (failures) fprintf(stderr, "%d failures\n", failures);
 	return failures != 0;
 }

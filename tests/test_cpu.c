@@ -98,6 +98,24 @@ int main(void)
 		fprintf(stderr, "ghosting: trail mse %.1f > raw %.1f\n", ghost_den / 25, ghost_raw / 25);
 		fails++;
 	}
+	/* Non-finite strength must clamp cleanly to 0 (pass-through) without UB. */
+	{
+		struct cdn_frame fi = { n, n + W * H, W, H, W, W };
+		struct cdn_frame fa = { o1, o1 + W * H, W, H, W, W };
+		struct cdn_frame fb = { o2, o2 + W * H, W, H, W, W };
+		cdn_cpu_process_ex(sa, &fi, &fa, NAN, false);
+		cdn_cpu_process_ex(sb, &fi, &fb, NAN, true);
+		if (memcmp(o1, n, fs) || memcmp(o2, n, fs)) {
+			fprintf(stderr, "NaN strength did not clamp to pass-through\n");
+			fails++;
+		}
+		cdn_cpu_process_ex(sa, &fi, &fa, INFINITY, false);
+		cdn_cpu_process_ex(sb, &fi, &fb, INFINITY, true);
+		if (memcmp(o1, o2, fs)) {
+			fprintf(stderr, "+Inf strength scalar/NEON mismatch\n");
+			fails++;
+		}
+	}
 	cdn_cpu_destroy(sa);
 	cdn_cpu_destroy(sb);
 	free(t); free(n); free(o1); free(o2);

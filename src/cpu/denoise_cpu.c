@@ -829,9 +829,9 @@ int cdn_cpu_process_ex(void *p, const struct cdn_frame *in, struct cdn_frame *ou
 		cdn_frame_copy(in, out);
 		return 0;
 	}
-	if (strength < 0)
+	if (!(strength > 0))
 		strength = 0;
-	if (strength > 1)
+	else if (strength > 1)
 		strength = 1;
 	s->strength8 = (int)(strength * 256.0f + 0.5f);
 	update_noise(s, in);
