@@ -188,8 +188,15 @@ void cdn_effects_free(struct cdn_effects *s)
 	free(s->tmp);
 	free(s);
 }
+static int valid_frame(const struct cdn_effects *s, const struct cdn_frame *f)
+{
+	return f && f->y && f->uv &&
+	       f->width == (int)s->cfg.width && f->height == (int)s->cfg.height &&
+	       f->stride_y >= f->width && f->stride_uv >= f->width;
+}
 int cdn_effects_submit(struct cdn_effects *s, const struct cdn_frame *in, uint64_t pts, uint64_t seq)
 {
+	if (!s || !valid_frame(s, in)) return 0;
 	unsigned w = atomic_load_explicit(&s->input.write, memory_order_relaxed);
 	unsigned r = atomic_load_explicit(&s->input.read, memory_order_acquire);
 	if (w-r == QUEUE) return 0;
@@ -203,6 +210,7 @@ int cdn_effects_submit(struct cdn_effects *s, const struct cdn_frame *in, uint64
 }
 int cdn_effects_take(struct cdn_effects *s, struct cdn_frame *out, uint64_t *pts, uint64_t *seq)
 {
+	if (!s || !valid_frame(s, out) || !pts || !seq) return 0;
 	unsigned r = atomic_load_explicit(&s->output.read, memory_order_relaxed);
 	unsigned w = atomic_load_explicit(&s->output.write, memory_order_acquire);
 	if (r == w) return 0;

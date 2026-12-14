@@ -54,6 +54,27 @@ int main(int argc, char **argv)
 	CHECK(cdn_backend_ask(cdn_cpu_backend(),NULL,CDN_QUERY_AUTO)==0);
 	CHECK(cdn_backend_find("auto","absent,cpu")==cdn_cpu_backend());
 	CHECK(!cdn_backend_find("../bad",NULL));
+	/* Empty plugin name must be rejected even if cdn-backend-.so exists. */
+	char empty_path[1200];
+	snprintf(empty_path,sizeof(empty_path),"%s/cdn-backend-.so",dir);
+	CHECK(!copy(argv[2],empty_path));
+	CHECK(!cdn_backend_find("",NULL));
+	unlink(empty_path);
+	/* cdn_frame_copy must safely ignore NULL pointers, bad strides, and mismatched sizes. */
+	uint8_t *big = calloc(1, 16 * 8 * 3 / 2);
+	uint8_t *small = calloc(1, 4 * 2 * 3 / 2);
+	CHECK(big && small);
+	memset(big, 0x55, 16 * 8 * 3 / 2);
+	memset(small, 0xaa, 4 * 2 * 3 / 2);
+	struct cdn_frame fb = {big, big + 16 * 8, 16, 8, 16, 16};
+	struct cdn_frame fs = {small, small + 4 * 2, 4, 2, 4, 4};
+	struct cdn_frame fbad = {small, small + 4 * 2, 4, 2, -4, 4};
+	cdn_frame_copy(NULL, &fs);
+	cdn_frame_copy(&fb, NULL);
+	cdn_frame_copy(&fb, &fs);
+	cdn_frame_copy(&fbad, &fs);
+	CHECK(small[0] == 0xaa);
+	free(big); free(small);
 	unlink(path); rmdir(dir);
 	return 0;
 }
