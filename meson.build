@@ -84,7 +84,7 @@ if host_machine.system() == 'linux' and cc.has_header('linux/videodev2.h')
   test('ave', executable('test_ave', 'tests/test_ave.c', dependencies : m))
 endif
 
-# The Neural Engine low-light backend (accel/ane ABI 3, H16G programs from
+# The Neural Engine low-light backend (accel/ane ABI 3, H16G/H17 programs from
 # data/ane), loaded as a plugin. Needs _Float16.
 if host_machine.system() == 'linux' and cc.compiles('_Float16 h = 1.0f; int main(void) { return (int)h - 1; }',
                                                     name : '_Float16')

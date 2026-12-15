@@ -8,9 +8,10 @@
  * depth-to-space inside the u8 <-> fp16 conversion it needs anyway, so the
  * ANE program is only the convolutions. Chroma passes through.
  *
- * The program is compiled by our ANE compiler (mil-hwx-compiler) from the
- * MIL and weights in tools/ane/, with the four host-built H16 load sections
- * next to it, one directory per ANE generation and grid size:
+ * The program is compiled by our formally verified ANE compiler (vane) from
+ * data/ane/weights.bin via tools/ane/build-model.py, with the four host-built
+ * ABI v3 load sections next to it, one directory per ANE generation and grid
+ * size:
  *   <datadir>/aurora-camera-denoise/ane/<h16g|h17>-<W>x<H>/
  * The Linux ANE driver (accel/ane, ABI 3) loads it. Where the driver maps
  * the program's surfaces, the frame is converted straight into the input
