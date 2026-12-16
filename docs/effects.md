@@ -100,6 +100,15 @@ and this plugin is installed. Cost on a 1080p
 stream: about 3 ms per frame on one x86 core for the crop and scale, and a few
 ms per detection on the detector thread.
 
+## Desktop Quick Settings (GNOME)
+
+`gnome-shell/center-stage@aurorasilicon.org/` provides an optional GNOME Shell
+Quick Settings toggle (`-Dgnome-extension=true` to install into
+`<datadir>/gnome-shell/extensions/center-stage@aurorasilicon.org/`). It queries
+and toggles auto-framing through `aurora-camera-denoise --ctl`, refreshes on
+enable and whenever Quick Settings opens (no background polling), and stays
+hidden on Macs where `framing.supported` is `false`.
+
 ## Optional backend and frame ownership
 
 Install `examples/camera-effects` from the `aurora-silicon/omarchy-ane` companion
