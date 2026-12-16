@@ -184,6 +184,46 @@ int main(void)
 	}
 	cdn_cpu_destroy(sa);
 	cdn_cpu_destroy(sb);
+	/* Verify the luma gate: same noise sigma=8 on a bright scene (meanY ~ 180)
+	 * stays at the baseline 1/8 temporal floor (less aggressive than the dark
+	 * scene above) and still matches scalar vs NEON bit for bit. */
+	{
+		void *ba = cdn_cpu_create(W, H, 1), *bb = cdn_cpu_create(W, H, 2);
+		double br_raw = 0, br_den = 0;
+
+		rng = 12345;
+		for (int i = 0; i < 40; i++) {
+			struct cdn_frame fi = { n, n + W * H, W, H, W, W };
+			struct cdn_frame fa = { o1, o1 + W * H, W, H, W, W };
+			struct cdn_frame fb = { o2, o2 + W * H, W, H, W, W };
+			truth(t, i);
+			for (int k = 0; k < W * H; k++) {
+				int v = t[k] + 100;
+				t[k] = (uint8_t)(v > 235 ? 235 : v);
+			}
+			noisy(n, t, 8.0);
+			cdn_cpu_process_ex(ba, &fi, &fa, 1.0f, false);
+			cdn_cpu_process_ex(bb, &fi, &fb, 1.0f, true);
+			if (memcmp(o1, o2, fs)) {
+				fprintf(stderr, "bright frame %d: scalar and NEON differ\n", i);
+				fails++;
+				break;
+			}
+			if (i >= 15) {
+				br_raw += mse_y(n, t, 0, W, 0, 50);
+				br_den += mse_y(o1, t, 0, W, 0, 50);
+			}
+		}
+		double bright_db = 10 * log10(br_raw / br_den);
+		printf("bright static region: %.2f dB better (dark %.2f dB)\n", bright_db, gain_db);
+		if (bright_db < 8 || gain_db <= bright_db + 0.5) {
+			fprintf(stderr, "luma gate did not deepen dark reduction (dark %.2f vs bright %.2f)\n",
+				gain_db, bright_db);
+			fails++;
+		}
+		cdn_cpu_destroy(ba);
+		cdn_cpu_destroy(bb);
+	}
 	free(t); free(n); free(o1); free(o2);
 	printf(fails ? "FAIL\n" : "PASS\n");
 	return fails != 0;
