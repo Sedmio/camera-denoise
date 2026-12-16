@@ -185,3 +185,19 @@ else
             framing_plugin.full_path()],
     timeout : 120)
 endif
+
+gnome_ext_uuid = 'center-stage@aurorasilicon.org'
+gnome_ext_dir = 'gnome-shell' / gnome_ext_uuid
+if get_option('gnome-extension')
+  install_data(
+    gnome_ext_dir / 'metadata.json',
+    gnome_ext_dir / 'extension.js',
+    gnome_ext_dir / 'status.js',
+    install_dir : get_option('prefix') / get_option('datadir') / 'gnome-shell' / 'extensions' / gnome_ext_uuid)
+endif
+gjs = find_program('gjs', required : false)
+if gjs.found()
+  test('gnome-extension', gjs,
+    args : ['-m', files('tests/test_gnome_extension.js'),
+            meson.current_source_dir() / gnome_ext_dir / 'metadata.json'])
+endif

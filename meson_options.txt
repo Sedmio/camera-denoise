@@ -6,3 +6,5 @@ option('gpu', type : 'feature', value : 'auto',
   description : 'Build the Vulkan compute backend (Vulkan 1.1 and glslangValidator)')
 option('framing', type : 'feature', value : 'auto',
   description : 'Build the face-framing (Center Stage) effects plugin (needs OpenCV 4.8 or later with dnn and a C++ compiler)')
+option('gnome-extension', type : 'boolean', value : false,
+  description : 'Install the optional GNOME Shell Quick Settings extension for Center Stage')

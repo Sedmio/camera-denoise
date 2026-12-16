@@ -1,0 +1,7 @@
+{
+  "uuid": "center-stage@aurorasilicon.org",
+  "name": "Center Stage",
+  "description": "Quick Settings toggle for automatic face framing (Center Stage) on Apple silicon Macs with a supported 12 MP camera.",
+  "shell-version": ["48", "49", "50", "51"],
+  "url": "https://github.com/aurora-silicon/camera-denoise"
+}
