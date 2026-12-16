@@ -40,17 +40,20 @@
 #endif
 
 #define KMAX 32767
-#define AGE_MAX 7	/* 1/(AGE_MAX + 1) = 1/8: about 15 frames of averaging */
+#define AGE_MAX_BASE 7	/* 1/(7 + 1) = 1/8: about 15 frames of averaging */
+#define AGE_MAX_LOW 15	/* 1/(15 + 1) = 1/16: about 31 frames in low light */
 
 /*
  * Weight for a history of a frames: 1/(a + 1), so a history that motion just
  * reset becomes a running mean (1/2, 1/3, ...) instead of one noisy sample
- * fading out at 1/8 a frame, which would freeze bands of noise along the
+ * fading out at kmin a frame, which would freeze bands of noise along the
  * path of anything that moves.
  */
 static const uint16_t age_weight[16] = {
-	KMAX, KMAX / 2, KMAX / 3, KMAX / 4, KMAX / 5, KMAX / 6, KMAX / 7, KMAX / 8,
-	KMAX / 8, KMAX / 8, KMAX / 8, KMAX / 8, KMAX / 8, KMAX / 8, KMAX / 8, KMAX / 8,
+	KMAX,      KMAX / 2,  KMAX / 3,  KMAX / 4,
+	KMAX / 5,  KMAX / 6,  KMAX / 7,  KMAX / 8,
+	KMAX / 9,  KMAX / 10, KMAX / 11, KMAX / 12,
+	KMAX / 13, KMAX / 14, KMAX / 15, KMAX / 16,
 };
 #define MAX_THREADS 16
 
@@ -82,8 +85,10 @@ struct cdn_cpu {
 
 	/* per-frame parameters */
 	int sig_y16, sig_c16;   /* median |frame - history|, x16 */
+	int luma_y16;           /* smoothed frame mean luma, x16 */
 	float sigma_y;          /* reported */
 	int kmin;               /* Q15 */
+	uint8_t age_max;        /* AGE_MAX_BASE..AGE_MAX_LOW */
 	/* weight = kmin + (min(m - lo, range) * scale) >> shift */
 	uint16_t lo, range, scale;		/* 3x3 sum of |d| */
 	uint16_t alo, arange, ascale;		/* |5x5 sum of d| */
@@ -162,10 +167,11 @@ static int cmp_int(const void *a, const void *b)
  * J616s and J700 the 30th percentile ghosted no less and filtered less.)
  */
 static int temporal_scale16(const uint8_t *src, int stride, const int16_t *hist,
-			    int hstride, int w, int h, int step)
+			    int hstride, int w, int h, int step, int *mean_y16)
 {
 	int meds[NB_X * NB_Y], nm = 0;
 	int bw = w / NB_X, bh = h / NB_Y;
+	uint64_t total_sum = 0, total_n = 0;
 
 	for (int by = 0; by < NB_Y; by++)
 		for (int bx = 0; bx < NB_X; bx++) {
@@ -182,6 +188,8 @@ static int temporal_scale16(const uint8_t *src, int stride, const int16_t *hist,
 				}
 			if (!n)
 				continue;
+			total_sum += sum;
+			total_n += n;
 			uint32_t mean = sum / n;
 			/* step 1 samples luma; chroma callers sample both
 			 * components, whose mean sits near 128 */
@@ -189,6 +197,8 @@ static int temporal_scale16(const uint8_t *src, int stride, const int16_t *hist,
 				continue;
 			meds[nm++] = hist_median16(bins, n);
 		}
+	if (mean_y16)
+		*mean_y16 = total_n ? (int)((total_sum * 16) / total_n) : 128 * 16;
 	if (nm < 4)
 		return 0;
 	qsort(meds, (size_t)nm, sizeof(int), cmp_int);
@@ -212,7 +222,30 @@ static void set_params(struct cdn_cpu *s)
 	int med = s->sig_y16 < 8 ? 8 : s->sig_y16;	/* median |d|, x16 */
 	int medc = s->sig_c16 < 8 ? 8 : s->sig_c16;
 
-	s->kmin = KMAX / 8;
+	/*
+	 * Low-light temporal boost gated by both frame luma and noise scale:
+	 *  - luma gate: 0 at mean_y >= 123, ramps to 256 at mean_y <= 119
+	 *    (bright/normal scenes and bright fast motion stay at 0).
+	 *  - noise gate: 0 at med <= 38 (sigma <= 4.15), ramps to 256 at
+	 *    med >= 48 (sigma >= 5.25), so dark low-noise scenes stay untouched.
+	 * In low light, extend static history from 1/8 (age 7) to 1/16 (age 15,
+	 * matching macOS's ~0.06 low-light IIR alpha) and widen the motion
+	 * ramp slightly so blotchy static shadow noise does not false-reset age.
+	 */
+	int ll_luma = (123 * 16 - s->luma_y16) * 4;
+	if (ll_luma < 0)
+		ll_luma = 0;
+	else if (ll_luma > 256)
+		ll_luma = 256;
+	int ll_noise = ((med - 38) * 256) / 10;
+	if (ll_noise < 0)
+		ll_noise = 0;
+	else if (ll_noise > 256)
+		ll_noise = 256;
+	int ll = (ll_luma * ll_noise + 128) >> 8;
+
+	s->age_max = (uint8_t)(AGE_MAX_BASE + (((AGE_MAX_LOW - AGE_MAX_BASE) * ll + 128) >> 8));
+	s->kmin = age_weight[s->age_max];
 	/*
 	 * Two motion detectors, each mapped to a weight between kmin (full
 	 * averaging) and 1 (take the new frame). On static frames the 3x3
@@ -223,16 +256,20 @@ static void set_params(struct cdn_cpu *s)
 	 * Ramp from about the 90th to the 99th percentile of noise. A false
 	 * trigger only restarts that pixel's running mean (see age_weight);
 	 * a missed one leaves a ghost, which is far worse.
-	 *   3x3 sum |d|:   full averaging below 20 medians, none from 32
-	 *   |5x5 sum d|:   full averaging below 26 medians, none from 56
+	 *   3x3 sum |d|:   20..32 medians (up to 26..44 in low light)
+	 *   |5x5 sum d|:   26..56 medians (up to 38..80 in low light)
 	 */
-	int lo = (med * 320) >> 8, hi = (med * 512) >> 8;
+	int lo_mul = 320 + ((96 * ll + 128) >> 8);
+	int hi_mul = 512 + ((192 * ll + 128) >> 8);
+	int lo = (med * lo_mul) >> 8, hi = (med * hi_mul) >> 8;
 	if (hi <= lo)
 		hi = lo + 1;
 	s->lo = (uint16_t)lo;
 	s->range = (uint16_t)(hi - lo);
 	s->scale = weight_scale(s->kmin, s->range, &s->shift);
-	int alo = (med * 416) >> 8, ahi = (med * 896) >> 8;
+	int alo_mul = 416 + ((192 * ll + 128) >> 8);
+	int ahi_mul = 896 + ((384 * ll + 128) >> 8);
+	int alo = (med * alo_mul) >> 8, ahi = (med * ahi_mul) >> 8;
 	if (ahi <= alo)
 		ahi = alo + 1;
 	s->alo = (uint16_t)alo;
@@ -365,7 +402,7 @@ static void pass_temporal_y(struct cdn_cpu *s, int y0, int y1)
 		uint16_t km = weight_scalar(s, m, av);                            \
 		uint16_t ka = age_weight[age[X]];                                 \
 		uint16_t kk = km > ka ? km : ka;                                  \
-		age[X] = km > KMAX / 2 ? 1 : age[X] + 1 > AGE_MAX ? AGE_MAX : age[X] + 1; \
+		age[X] = km > KMAX / 2 ? 1 : age[X] + 1 > s->age_max ? s->age_max : age[X] + 1; \
 		int16_t delta = (int16_t)((src[X] << 4) - hist[X]);               \
 		int16_t nh = (int16_t)(hist[X] + qrdmulh(delta, (int16_t)kk));    \
 		hist[X] = nh;                                                     \
@@ -390,7 +427,7 @@ static void pass_temporal_y(struct cdn_cpu *s, int y0, int y1)
 			}
 			uint8x16_t rlo = vld1q_u8(tlo), rhi = vld1q_u8(thi);
 			uint16x8_t half = vdupq_n_u16(KMAX / 2);
-			uint8x8_t one = vdup_n_u8(1), amax = vdup_n_u8(AGE_MAX);
+			uint8x8_t one = vdup_n_u8(1), amax = vdup_n_u8(s->age_max);
 			for (; x + 8 <= w - 1; x += 8) {
 				/* 3x3 sum in u16 */
 				uint16x8_t m = vdupq_n_u16(0);
@@ -734,6 +771,8 @@ static void *cpu_create(int width, int height, int threads)
 	s->use_neon = CDN_NEON;
 	s->sig_y16 = 2 * 16;
 	s->sig_c16 = 1 * 16;
+	s->luma_y16 = 128 * 16;
+	s->age_max = AGE_MAX_BASE;
 	s->strength8 = 256;
 
 	/*
@@ -848,24 +887,35 @@ static void cpu_reset(void *p)
 
 static void seed_history(struct cdn_cpu *s, const struct cdn_frame *in)
 {
+	uint64_t luma_sum = 0, luma_n = 0;
+
 	for (int y = 0; y < s->h; y++)
-		for (int x = 0; x < s->w; x++)
-			s->hy[(size_t)y * s->w + x] = (int16_t)(in->y[(size_t)y * in->stride_y + x] << 4);
+		for (int x = 0; x < s->w; x++) {
+			uint8_t v = in->y[(size_t)y * in->stride_y + x];
+			s->hy[(size_t)y * s->w + x] = (int16_t)(v << 4);
+			if (((y & 3) == 0) && ((x & 3) == 0)) {
+				luma_sum += v;
+				luma_n++;
+			}
+		}
 	for (int y = 0; y < s->h / 2; y++)
 		for (int x = 0; x < s->w; x++)
 			s->huv[(size_t)y * s->w + x] = (int16_t)(in->uv[(size_t)y * in->stride_uv + x] << 4);
 	memset(s->age, 1, (size_t)s->w * s->h);
+	s->luma_y16 = luma_n ? (int)((luma_sum * 16) / luma_n) : 128 * 16;
 	s->valid = true;
 }
 
 static void update_noise(struct cdn_cpu *s, const struct cdn_frame *in)
 {
-	int my = temporal_scale16(in->y, in->stride_y, s->hy, s->w, s->w, s->h, 2);
-	int mc = temporal_scale16(in->uv, in->stride_uv, s->huv, s->w, s->w, s->h / 2, 3);
+	int ly16 = s->luma_y16;
+	int my = temporal_scale16(in->y, in->stride_y, s->hy, s->w, s->w, s->h, 2, &ly16);
+	int mc = temporal_scale16(in->uv, in->stride_uv, s->huv, s->w, s->w, s->h / 2, 3, NULL);
 
 	/* smooth: the estimate is noisy frame to frame */
 	s->sig_y16 += (my - s->sig_y16) / 4;
 	s->sig_c16 += (mc - s->sig_c16) / 4;
+	s->luma_y16 += (ly16 - s->luma_y16) / 4;
 	s->sigma_y = s->sig_y16 * 1.75f / 16.0f;
 }
 
