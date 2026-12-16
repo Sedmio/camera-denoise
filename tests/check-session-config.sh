@@ -14,3 +14,9 @@ printf '[denoise]\nmode = off\n' > "$work/session.conf"
 grep -q 'mode off' "$work/session.log"
 if "$filter" --config "$work/missing.conf" --print-config > "$work/missing.log" 2>&1; then exit 1; fi
 grep -q 'No such file' "$work/missing.log"
+rc=0
+"$filter" --ctl bogus > "$work/ctl-bad.log" 2>&1 || rc=$?
+test "$rc" -eq 2
+rc=0
+"$filter" --ctl status --print-config > "$work/ctl-conflict.log" 2>&1 || rc=$?
+test "$rc" -eq 2

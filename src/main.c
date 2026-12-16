@@ -37,6 +37,7 @@
 
 #include "backend.h"
 #include "config.h"
+#include "ctl.h"
 #include "gain.h"
 #include "effects.h"
 #include "pipewire-frame.h"
@@ -1180,7 +1181,8 @@ static void usage(void)
 	fprintf(stderr,
 		"usage: aurora-camera-denoise [--mode auto|on|off] [--backend auto|cpu|NAME]\n"
 		"                             [--temporal-backend auto|cpu|gpu|ave]\n"
-		"                             [--boards FILE] [--config FILE] [--stream NAME] [--verbose] [--print-config]\n");
+		"                             [--boards FILE] [--config FILE] [--stream NAME] [--verbose] [--print-config]\n"
+		"       aurora-camera-denoise [--stream NAME] --ctl status|KEY=VALUE[,KEY=VALUE...]\n");
 }
 
 int main(int argc, char **argv)
@@ -1192,16 +1194,18 @@ int main(int argc, char **argv)
 		{ "boards", required_argument, NULL, 'B' },
 		{ "config", required_argument, NULL, 'c' },
 		{ "stream", required_argument, NULL, 's' },
+		{ "ctl", required_argument, NULL, 'C' },
 		{ "verbose", no_argument, NULL, 'v' },
 		{ "print-config", no_argument, NULL, 'p' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0 },
 	};
 	struct app a = { .boards_path = CDN_DATADIR "/boards.conf" };
+	const char *ctl_spec = NULL;
 	bool print_only = false;
 	int o;
 
-	while ((o = getopt_long(argc, argv, "m:b:t:B:c:s:vph", opts, NULL)) != -1) {
+	while ((o = getopt_long(argc, argv, "m:b:t:B:c:s:C:vph", opts, NULL)) != -1) {
 		switch (o) {
 		case 'm': a.cli_mode = optarg; break;
 		case 'b': a.cli_backend = optarg; break;
@@ -1214,10 +1218,18 @@ int main(int argc, char **argv)
 				return 2;
 			}
 			a.stream_name = optarg; break;
+		case 'C': ctl_spec = optarg; break;
 		case 'v': a.verbose = true; break;
 		case 'p': print_only = true; break;
 		default: usage(); return o == 'h' ? 0 : 2;
 		}
+	}
+	if (ctl_spec) {
+		if (print_only) {
+			fprintf(stderr, "camera-denoise: --ctl cannot be combined with --print-config\n");
+			return 2;
+		}
+		return cdn_ctl_run(ctl_spec, a.stream_name, &argc, &argv);
 	}
 	if (load_config(&a))
 		return 1;
