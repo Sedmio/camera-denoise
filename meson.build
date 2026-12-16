@@ -66,9 +66,11 @@ endif
 
 pipewire = dependency('libpipewire-0.3', version : '>= 1.0', required : get_option('daemon'))
 if pipewire.found()
-  daemon = executable('aurora-camera-denoise', 'src/main.c', 'src/pipewire-frame.c',
+  daemon = executable('aurora-camera-denoise', 'src/main.c', 'src/ctl.c', 'src/pipewire-frame.c',
     dependencies : [core_dep, pipewire], install : true)
   test('session-config', find_program('tests/check-session-config.sh'), args : [daemon])
+  test('ctl', executable('test_ctl', 'tests/test_ctl.c', 'src/ctl.c',
+    dependencies : [pipewire, m]))
   test('buffers', executable('test_buffers', 'tests/test_buffers.c', 'src/pipewire-frame.c',
     dependencies : [core_dep, pipewire]))
   test('formats', executable('test_formats', 'tests/test_formats.c', 'src/pipewire-frame.c',

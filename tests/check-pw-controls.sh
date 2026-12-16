@@ -60,6 +60,42 @@ assert 'String "replace"' not in (p/'A-rejected.txt').read_text()
 print('PASS: effects off, per-stream isolation, control round-trip, unsupported board rejection')
 PY
 
+# Verify built-in --ctl PipeWire client helper on named streams.
+"$filter" --stream callA --ctl status > "$work/ctl-A-status.txt"
+"$filter" --stream callB --ctl status > "$work/ctl-B-status.txt"
+grep -q 'framing.supported=false framing=off .*background=blur' "$work/ctl-A-status.txt"
+grep -q 'framing.supported=false framing=off .*background=off' "$work/ctl-B-status.txt"
+if "$filter" --stream callA --ctl framing=on > "$work/ctl-A-bad.txt" 2>&1; then
+    echo "FAIL: --ctl framing=on should fail when framing.supported=false" >&2
+    exit 1
+fi
+"$filter" --stream callA --ctl background=off > "$work/ctl-A-off.txt"
+grep -q 'background=off' "$work/ctl-A-off.txt"
+"$filter" --stream callA --ctl background=blur > "$work/ctl-A-blur.txt"
+grep -q 'background=blur' "$work/ctl-A-blur.txt"
+if "$filter" --stream nonexistent --ctl status > "$work/ctl-missing.txt" 2>&1; then
+    echo "FAIL: --ctl status on unknown stream should fail" >&2
+    exit 1
+fi
+# Default (unnamed) stream must be targeted when --stream is omitted, without matching callA/callB.
+"$filter" --mode off > "$work/default.log" 2>&1 & def_pid=$!; pids+=("$def_pid")
+for i in $(seq 1 100); do
+    d=$(find_node aurora_camera_denoise.camera-effects-fixture)
+    if test -n "$d"; then break; fi
+    sleep .05
+done
+test -n "$d"
+"$filter" --ctl status > "$work/ctl-default-status.txt"
+test "$(wc -l < "$work/ctl-default-status.txt")" -eq 1
+grep -q 'name=aurora_camera_denoise\.camera-effects-fixture .*background=off' "$work/ctl-default-status.txt"
+"$filter" --ctl background=blur > "$work/ctl-default-blur.txt"
+grep -q 'name=aurora_camera_denoise\.camera-effects-fixture .*background=blur' "$work/ctl-default-blur.txt"
+"$filter" --ctl background=off > "$work/ctl-default-off.txt"
+grep -q 'name=aurora_camera_denoise\.camera-effects-fixture .*background=off' "$work/ctl-default-off.txt"
+kill "$def_pid" 2>/dev/null || true
+wait "$def_pid" 2>/dev/null || true
+echo "PASS: --ctl status, mutation, unsupported-framing rejection, default-stream targeting, and stream isolation"
+
 timeout 12 "$fixture" --sink > "$work/sink.log" 2>&1 & sink=$!;pids+=("$sink")
 for i in $(seq 1 100); do if pw-link -i | grep -q effects-test-sink; then break; fi; sleep .05; done
 # Link by node: port names differ between PipeWire releases (out_0, capture_1).

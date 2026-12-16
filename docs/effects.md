@@ -19,9 +19,31 @@ separate named outputs for different calls. The underlying camera still owns
 its physical format constraints. User stream names use 1–48 letters, digits,
 underscores or hyphens.
 
-Use `pw-cli ls Node` or `pw-dump` to find that output's node ID, then set its
-standard `Props` parameter. These are stream controls, not environment or
-kernel tuning variables:
+Use `--ctl` to query or toggle effects on the default camera output (or a
+named `--stream NAME` output) over PipeWire:
+
+```sh
+# Query capabilities and current effect state (framing.supported, framing, zoom, background)
+aurora-camera-denoise --ctl status
+
+# Enable, disable, or toggle Center Stage auto-framing
+aurora-camera-denoise --ctl framing=on
+aurora-camera-denoise --ctl framing=toggle
+aurora-camera-denoise --ctl framing=off
+
+# Fixed zoom while continuing to center on detected faces, or return to auto zoom
+aurora-camera-denoise --ctl framing=on,zoom=2.0
+aurora-camera-denoise --ctl zoom=auto
+
+# Background blur or replacement on a named stream
+aurora-camera-denoise --stream work-call --ctl background=blur
+aurora-camera-denoise --stream work-call --ctl background=replace:/path/to/background.png
+aurora-camera-denoise --stream work-call --ctl background=off,framing=off
+```
+
+You can also inspect and set the same `Props` parameter directly with `pw-cli`
+or `pw-dump` (standard PipeWire stream controls, not environment or kernel
+tuning variables):
 
 ```sh
 # Background blur only
