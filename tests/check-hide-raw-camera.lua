@@ -112,8 +112,51 @@ local function make_om_factory (list)
   end
 end
 
+local function make_pm_factory (list)
+  return function ()
+    local pm = {
+      default_perm = Perm.NONE,
+      matches = {},
+      handlers = {},
+      update_count = 0,
+      activated = false,
+    }
+    function pm:set_default_permissions (p)
+      assert (type (p) == "number",
+        "invalid permission argument: expected number, got " .. tostring (p))
+      self.default_perm = p
+    end
+    function pm:add_interest_match (cb, interest)
+      table.insert (self.matches, { cb = cb, interest = interest })
+      return #self.matches
+    end
+    function pm:connect (sig, fn)
+      self.handlers [sig] = self.handlers [sig] or {}
+      table.insert (self.handlers [sig], fn)
+    end
+    function pm:activate (_, cb)
+      self.activated = true
+      if cb then cb (self, nil) end
+    end
+    function pm:update_permissions () self.update_count = self.update_count + 1 end
+    function pm:eval (client, obj)
+      local res = self.default_perm
+      for _, m in ipairs (self.matches) do
+        if interest_matches (m.interest, obj) then
+          res = m.cb (self, client, obj)
+          assert (type (res) == "number",
+            "invalid permission return: expected number, got " .. tostring (res))
+        end
+      end
+      return res
+    end
+    table.insert (list, pm)
+    return pm
+  end
+end
+
 -- ============================================================================
--- Suite 1: WirePlumber 0.5.14+ PermissionManager path
+-- Suite 1: WirePlumber 0.5.16+ PermissionManager path (with Perm.INVALID)
 -- ============================================================================
 do
   Perm = { NONE = 0, RX = 5, ALL = 510, INVALID = 0xffffffff }
@@ -157,40 +200,7 @@ do
   }
 
   local created_pms = {}
-  function PermissionManager ()
-    local pm = {
-      default_perm = Perm.NONE,
-      matches = {},
-      handlers = {},
-      update_count = 0,
-      activated = false,
-    }
-    function pm:set_default_permissions (p) self.default_perm = p end
-    function pm:add_interest_match (cb, interest)
-      table.insert (self.matches, { cb = cb, interest = interest })
-      return #self.matches
-    end
-    function pm:connect (sig, fn)
-      self.handlers [sig] = self.handlers [sig] or {}
-      table.insert (self.handlers [sig], fn)
-    end
-    function pm:activate (_, cb)
-      self.activated = true
-      if cb then cb (self, nil) end
-    end
-    function pm:update_permissions () self.update_count = self.update_count + 1 end
-    function pm:eval (client, obj)
-      local res = self.default_perm
-      for _, m in ipairs (self.matches) do
-        if interest_matches (m.interest, obj) then
-          res = m.cb (self, client, obj)
-        end
-      end
-      return res
-    end
-    table.insert (created_pms, pm)
-    return pm
-  end
+  PermissionManager = make_pm_factory (created_pms)
 
   local registered_hooks = {}
   function SimpleEventHook (spec)
@@ -250,6 +260,23 @@ do
     ["pipewire.access.portal.app_id"] = "",
     ["pipewire.access.portal.media_roles"] = "Camera",
     ["application.name"] = "Firefox",
+  }
+  local portal_host_screencast = make_client {
+    ["pipewire.access"] = "portal",
+    ["pipewire.access.portal.app_id"] = "",
+    ["pipewire.access.portal.media_roles"] = "Screen",
+    ["application.name"] = "OBS ScreenCast",
+  }
+  local portal_host_no_roles = make_client {
+    ["pipewire.access"] = "portal",
+    ["pipewire.access.portal.app_id"] = "",
+    ["application.name"] = "Host Portal Missing Roles",
+  }
+  local portal_host_multi_role = make_client {
+    ["pipewire.access"] = "portal",
+    ["pipewire.access.portal.app_id"] = "",
+    ["pipewire.access.portal.media_roles"] = "Audio, Camera",
+    ["application.name"] = "Host Multi-role Camera App",
   }
   local portal_sandboxed_allowed = make_client {
     ["pipewire.access"] = "portal",
@@ -350,6 +377,12 @@ do
   assert_eq (pm_portal:eval (portal_sandboxed_denied, raw_node), Perm.NONE, "baseline denied portal blocked")
   assert_eq (pm_portal:eval (portal_daemon, raw_node), Perm.INVALID, "baseline portal daemon untouched")
   assert_eq (pm_portal:eval (portal_no_appid, raw_node), Perm.INVALID, "baseline missing app_id untouched")
+  assert_eq (pm_portal:eval (portal_host_screencast, raw_node), Perm.INVALID,
+    "baseline host screencast portal untouched")
+  assert_eq (pm_portal:eval (portal_host_no_roles, raw_node), Perm.INVALID,
+    "baseline host missing media_roles untouched")
+  assert_eq (pm_portal:eval (portal_host_multi_role, raw_node), Perm.ALL,
+    "baseline host multi-role portal sees raw")
   assert_eq (pm_portal:eval (portal_screencast, raw_node), Perm.INVALID, "baseline screencast portal untouched")
   assert_eq (pm_portal:eval (portal_no_roles, raw_node), Perm.INVALID, "baseline missing media_roles untouched")
 
@@ -363,6 +396,8 @@ do
   assert_eq (pm_portal:eval (portal_host_firefox, raw_node), Perm.NONE, "host portal raw hidden")
   assert_eq (pm_portal:eval (portal_host_firefox, filter_node), Perm.ALL, "host portal filter visible")
   assert_eq (pm_portal:eval (portal_host_firefox, usb_node), Perm.ALL, "host portal USB visible")
+  assert_eq (pm_portal:eval (portal_host_multi_role, raw_node), Perm.NONE, "host multi-role portal raw hidden")
+  assert_eq (pm_portal:eval (portal_host_multi_role, filter_node), Perm.ALL, "host multi-role portal filter visible")
   assert_eq (pm_portal:eval (portal_sandboxed_allowed, raw_node), Perm.NONE, "allowed portal raw hidden")
   assert_eq (pm_portal:eval (portal_sandboxed_allowed, filter_node), Perm.ALL, "allowed portal filter visible")
   assert_eq (pm_portal:eval (portal_multi_role, raw_node), Perm.NONE, "multi-role portal raw hidden")
@@ -374,6 +409,18 @@ do
   assert_eq (pm_portal:eval (portal_daemon, filter_node), Perm.INVALID, "portal daemon filter untouched")
   assert_eq (pm_portal:eval (portal_no_appid, raw_node), Perm.INVALID, "missing app_id raw untouched while hidden")
   assert_eq (pm_portal:eval (portal_no_appid, filter_node), Perm.INVALID, "missing app_id filter untouched")
+  assert_eq (pm_portal:eval (portal_host_screencast, raw_node), Perm.INVALID,
+    "host screencast portal raw untouched while hidden")
+  assert_eq (pm_portal:eval (portal_host_screencast, filter_node), Perm.INVALID,
+    "host screencast portal filter untouched")
+  assert_eq (pm_portal:eval (portal_host_screencast, usb_node), Perm.INVALID,
+    "host screencast portal USB camera untouched")
+  assert_eq (pm_portal:eval (portal_host_screencast, screencast_node), Perm.INVALID,
+    "host screencast portal screencast node untouched")
+  assert_eq (pm_portal:eval (portal_host_no_roles, raw_node), Perm.INVALID,
+    "host missing media_roles raw untouched while hidden")
+  assert_eq (pm_portal:eval (portal_host_no_roles, filter_node), Perm.INVALID,
+    "host missing media_roles filter untouched")
   assert_eq (pm_portal:eval (portal_screencast, raw_node), Perm.INVALID, "screencast portal raw untouched while hidden")
   assert_eq (pm_portal:eval (portal_screencast, filter_node), Perm.INVALID, "screencast portal filter untouched")
   assert_eq (pm_portal:eval (portal_screencast, screencast_node), Perm.INVALID,
@@ -452,40 +499,7 @@ do
   }
 
   local created_pms = {}
-  function PermissionManager ()
-    local pm = {
-      default_perm = Perm.NONE,
-      matches = {},
-      handlers = {},
-      update_count = 0,
-      activated = false,
-    }
-    function pm:set_default_permissions (p) self.default_perm = p end
-    function pm:add_interest_match (cb, interest)
-      table.insert (self.matches, { cb = cb, interest = interest })
-      return #self.matches
-    end
-    function pm:connect (sig, fn)
-      self.handlers [sig] = self.handlers [sig] or {}
-      table.insert (self.handlers [sig], fn)
-    end
-    function pm:activate (_, cb)
-      self.activated = true
-      if cb then cb (self, nil) end
-    end
-    function pm:update_permissions () self.update_count = self.update_count + 1 end
-    function pm:eval (client, obj)
-      local res = self.default_perm
-      for _, m in ipairs (self.matches) do
-        if interest_matches (m.interest, obj) then
-          res = m.cb (self, client, obj)
-        end
-      end
-      return res
-    end
-    table.insert (created_pms, pm)
-    return pm
-  end
+  PermissionManager = make_pm_factory (created_pms)
 
   function SimpleEventHook (spec)
     return { spec = spec, register = function () end }
@@ -514,6 +528,16 @@ do
     ["pipewire.access.portal.app_id"] = "org.mozilla.firefox",
     ["pipewire.access.portal.media_roles"] = "Camera",
   }
+  local portal_host_cam = make_client {
+    ["pipewire.access"] = "portal",
+    ["pipewire.access.portal.app_id"] = "",
+    ["pipewire.access.portal.media_roles"] = "Camera",
+  }
+  local portal_host_screencast = make_client {
+    ["pipewire.access"] = "portal",
+    ["pipewire.access.portal.app_id"] = "",
+    ["pipewire.access.portal.media_roles"] = "Screen",
+  }
   local portal_screencast = make_client {
     ["pipewire.access"] = "portal",
     ["pipewire.access.portal.app_id"] = "org.mozilla.firefox",
@@ -526,22 +550,169 @@ do
 
   nodes_om_ref:add (raw_node)
   assert_eq (pm_portal:eval (portal_cam, raw_node), Perm.ALL, "no-pps camera client sees raw before filter")
+  assert_eq (pm_portal:eval (portal_host_cam, raw_node), Perm.ALL, "no-pps host camera sees raw before filter")
+  assert_eq (pm_portal:eval (portal_host_screencast, raw_node), Perm.INVALID,
+    "no-pps host screencast stays Perm.INVALID")
   assert_eq (pm_portal:eval (portal_screencast, raw_node), Perm.INVALID, "no-pps screencast stays Perm.INVALID")
   assert_eq (pm_portal:eval (portal_daemon, raw_node), Perm.INVALID, "no-pps portal daemon stays Perm.INVALID")
 
   nodes_om_ref:add (filter_node)
   assert_eq (pm_portal:eval (portal_cam, raw_node), Perm.NONE, "no-pps camera client hides raw")
   assert_eq (pm_portal:eval (portal_cam, filter_node), Perm.ALL, "no-pps camera client sees filter")
+  assert_eq (pm_portal:eval (portal_host_cam, raw_node), Perm.NONE, "no-pps host camera hides raw")
+  assert_eq (pm_portal:eval (portal_host_cam, filter_node), Perm.ALL, "no-pps host camera sees filter")
+  assert_eq (pm_portal:eval (portal_host_screencast, raw_node), Perm.INVALID,
+    "no-pps host screencast raw untouched")
+  assert_eq (pm_portal:eval (portal_host_screencast, filter_node), Perm.INVALID,
+    "no-pps host screencast filter untouched")
   assert_eq (pm_portal:eval (portal_screencast, raw_node), Perm.INVALID, "no-pps screencast raw untouched")
   assert_eq (pm_portal:eval (portal_screencast, filter_node), Perm.INVALID, "no-pps screencast filter untouched")
   assert_eq (pm_portal:eval (portal_daemon, raw_node), Perm.INVALID, "no-pps portal daemon raw untouched")
 
   nodes_om_ref:remove (filter_node)
   assert_eq (pm_portal:eval (portal_cam, raw_node), Perm.ALL, "no-pps camera client restores raw on stop")
+  assert_eq (pm_portal:eval (portal_host_cam, raw_node), Perm.ALL, "no-pps host camera restores raw on stop")
 end
 
 -- ============================================================================
--- Suite 3: Legacy WirePlumber fallback (PermissionManager == nil)
+-- Suite 3: WirePlumber 0.5.14-0.5.15 PermissionManager (Perm.INVALID == nil)
+-- ============================================================================
+do
+  Perm = { NONE = 0, RX = 5, ALL = 510 }
+  assert_eq (Perm.INVALID, nil, "WP 0.5.14-0.5.15 Perm.INVALID is nil")
+  Features = { ALL = 1 }
+  Log = {
+    open_topic = function ()
+      return { info = function () end, warning = function () end, debug = function () end }
+    end,
+  }
+  function Constraint (t) return t end
+  function Interest (t) return t end
+  function EventInterest (t) return t end
+
+  local object_managers = {}
+  ObjectManager = make_om_factory (object_managers)
+
+  local perm_store = {
+    ["org.mozilla.firefox"] = { "yes" },
+    ["org.example.denied"] = { "no" },
+  }
+  local pps_plugin_mock = {
+    call = function (_, method, tbl, id)
+      assert_eq (method, "lookup", "wp0515 pps method")
+      assert_eq (tbl, "devices", "wp0515 pps table")
+      assert_eq (id, "camera", "wp0515 pps id")
+      return perm_store
+    end,
+    connect = function () end,
+  }
+  Plugin = {
+    find = function (name)
+      return name == "portal-permissionstore" and pps_plugin_mock or nil
+    end,
+  }
+
+  local created_pms = {}
+  PermissionManager = make_pm_factory (created_pms)
+
+  local registered_hooks = {}
+  function SimpleEventHook (spec)
+    return {
+      spec = spec,
+      register = function () registered_hooks [spec.name] = spec end,
+    }
+  end
+
+  -- Must load cleanly without raising on Perm.INVALID == nil
+  dofile (script_path)
+
+  assert_eq (#object_managers, 1, "wp0515 creates nodes_om")
+  local nodes_om_ref = object_managers [1]
+  assert (nodes_om_ref.activated, "wp0515 nodes_om activated")
+  assert_eq (#created_pms, 2, "wp0515 creates portal_pm and default_pm")
+  local pm_portal = created_pms [1]
+  local pm_default = created_pms [2]
+  assert (pm_portal.activated and pm_default.activated, "wp0515 both PMs activated")
+  assert (registered_hooks ["client/aurora-portal-camera-access"] ~= nil, "wp0515 portal hook registered")
+  assert (registered_hooks ["client/aurora-default-camera-access"] ~= nil, "wp0515 default hook registered")
+  assert_eq (pm_portal.default_perm, Perm.ALL, "wp0515 portal_pm falls back to Perm.ALL")
+  assert_eq (pm_default.default_perm, Perm.ALL, "wp0515 default_pm default is Perm.ALL")
+
+  local raw_node = make_node (10, 100, {
+    ["node.name"] = "v4l2_input.platform-580000000.isp",
+    ["media.class"] = "Video/Source",
+    ["media.role"] = "Camera",
+  })
+  local filter_node = make_node (20, 200, {
+    ["node.name"] = "aurora_camera_denoise.v4l2_input.platform-580000000.isp",
+    ["media.class"] = "Video/Source",
+    ["media.role"] = "Camera",
+    ["aurora.camera-denoise"] = "output",
+    ["aurora.camera-denoise.source"] = "v4l2_input.platform-580000000.isp",
+  })
+  local unrestricted = make_client { ["pipewire.access"] = "unrestricted", ["application.name"] = "Snapshot" }
+  local portal_host_cam = make_client {
+    ["pipewire.access"] = "portal",
+    ["pipewire.access.portal.app_id"] = "",
+    ["pipewire.access.portal.media_roles"] = "Camera",
+  }
+  local portal_host_screencast = make_client {
+    ["pipewire.access"] = "portal",
+    ["pipewire.access.portal.app_id"] = "",
+    ["pipewire.access.portal.media_roles"] = "Screen",
+  }
+  local portal_allowed = make_client {
+    ["pipewire.access"] = "portal",
+    ["pipewire.access.portal.app_id"] = "org.mozilla.firefox",
+    ["pipewire.access.portal.media_roles"] = "Camera",
+  }
+  local portal_denied = make_client {
+    ["pipewire.access"] = "portal",
+    ["pipewire.access.portal.app_id"] = "org.example.denied",
+    ["pipewire.access.portal.media_roles"] = "Camera",
+  }
+  local portal_daemon = make_client {
+    ["pipewire.access"] = "portal",
+    ["pipewire.access.portal.is_portal"] = "yes",
+  }
+  local portal_no_appid = make_client {
+    ["pipewire.access"] = "portal",
+    ["pipewire.access.portal.media_roles"] = "Camera",
+  }
+  local portal_no_roles = make_client {
+    ["pipewire.access"] = "portal",
+    ["pipewire.access.portal.app_id"] = "org.mozilla.firefox",
+  }
+
+  nodes_om_ref:add (raw_node)
+  assert_eq (pm_portal:eval (portal_daemon, raw_node), Perm.ALL, "wp0515 portal daemon passthrough")
+  assert_eq (pm_portal:eval (portal_no_appid, raw_node), Perm.ALL, "wp0515 missing app_id passthrough")
+  assert_eq (pm_portal:eval (portal_host_screencast, raw_node), Perm.ALL, "wp0515 host screencast passthrough")
+  assert_eq (pm_portal:eval (portal_no_roles, raw_node), Perm.ALL, "wp0515 missing roles passthrough")
+
+  nodes_om_ref:add (filter_node)
+  assert_eq (pm_default:eval (unrestricted, raw_node), Perm.NONE, "wp0515 unrestricted raw hidden")
+  assert_eq (pm_default:eval (unrestricted, filter_node), Perm.ALL, "wp0515 unrestricted filter visible")
+  assert_eq (pm_portal:eval (portal_host_cam, raw_node), Perm.NONE, "wp0515 host camera raw hidden")
+  assert_eq (pm_portal:eval (portal_host_cam, filter_node), Perm.ALL, "wp0515 host camera filter visible")
+  assert_eq (pm_portal:eval (portal_allowed, raw_node), Perm.NONE, "wp0515 allowed camera raw hidden")
+  assert_eq (pm_portal:eval (portal_allowed, filter_node), Perm.ALL, "wp0515 allowed camera filter visible")
+  assert_eq (pm_portal:eval (portal_denied, raw_node), Perm.NONE, "wp0515 denied camera raw hidden")
+  assert_eq (pm_portal:eval (portal_denied, filter_node), Perm.NONE, "wp0515 denied camera filter hidden")
+  assert_eq (pm_portal:eval (portal_host_screencast, raw_node), Perm.ALL,
+    "wp0515 host screencast passthrough while hidden")
+  assert_eq (pm_portal:eval (portal_daemon, raw_node), Perm.ALL,
+    "wp0515 portal daemon passthrough while hidden")
+
+  nodes_om_ref:remove (filter_node)
+  assert_eq (pm_default:eval (unrestricted, raw_node), Perm.ALL, "wp0515 unrestricted raw restored")
+  assert_eq (pm_portal:eval (portal_host_cam, raw_node), Perm.ALL, "wp0515 host camera raw restored")
+  assert_eq (pm_portal:eval (portal_allowed, raw_node), Perm.ALL, "wp0515 allowed camera raw restored")
+  assert_eq (pm_portal:eval (portal_denied, raw_node), Perm.NONE, "wp0515 denied camera stays denied")
+end
+
+-- ============================================================================
+-- Suite 4: Legacy WirePlumber fallback (PermissionManager == nil)
 -- ============================================================================
 do
   PermissionManager = nil
