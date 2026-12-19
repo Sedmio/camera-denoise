@@ -170,30 +170,36 @@ if PermissionManager ~= nil and SimpleEventHook ~= nil then
     return access
   end
 
+  -- Leave PW_ID_ANY untouched because the portal restricts default permissions
+  -- on the remotes it hands to apps (mirroring WirePlumber's find-portal-access.lua).
   portal_pm = PermissionManager ()
-  portal_pm:set_default_permissions (Perm.ALL)
+  portal_pm:set_default_permissions (Perm.INVALID)
 
   portal_pm:add_interest_match (
     function (_, client, object)
+      if client:get_property ("pipewire.access.portal.is_portal") == "yes" then
+        return Perm.INVALID
+      end
+
+      local app_id = client:get_property ("pipewire.access.portal.app_id")
+      if app_id == nil then
+        return Perm.INVALID
+      end
+
+      if app_id == "" then
+        return is_raw_hidden (object) and Perm.NONE or Perm.ALL
+      end
+
+      local media_roles = client:get_property ("pipewire.access.portal.media_roles")
+      if media_roles == nil or not has_camera_role (media_roles) then
+        return Perm.INVALID
+      end
+
       if is_raw_hidden (object) then
         return Perm.NONE
       end
 
       if pps_plugin == nil then
-        return Perm.ALL
-      end
-
-      if client:get_property ("pipewire.access.portal.is_portal") == "yes" then
-        return Perm.ALL
-      end
-
-      local app_id = client:get_property ("pipewire.access.portal.app_id")
-      if app_id == nil or app_id == "" then
-        return Perm.ALL
-      end
-
-      local media_roles = client:get_property ("pipewire.access.portal.media_roles")
-      if media_roles == nil or not has_camera_role (media_roles) then
         return Perm.ALL
       end
 
